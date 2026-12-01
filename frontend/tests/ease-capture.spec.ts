@@ -442,7 +442,7 @@ test("other products: Consumer DTI and SBA screens with their results and bad in
     await result.scrollIntoViewIfNeeded();
     await capture.shot("S75", "sba-result");
   });
-  for (const id of ["S01", "S02", "S03", "S04", "S05", "S06", "S07", "S72"]) capture.skip(id, "Streamlit host only");
+  for (const id of ["S01", "S02", "S03", "S04", "S05", "S06", "S07", "S72"]) capture.skip(id, "Retired embedded host screen");
   for (const id of ["S13", "S27", "S41", "S60", "S61", "S62", "S63", "S64"])
     capture.skip(id, "needs a server state the standalone test backend does not produce on demand");
   capture.save("products");

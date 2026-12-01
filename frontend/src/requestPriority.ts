@@ -1,5 +1,4 @@
-/** Background reads (analysis) yield to saved writes: a write cancels them synchronously before it is sent,
- * so it never queues behind them or competes for the embedded host's request slots. */
+/** Background reads (analysis) yield to saved writes: a write cancels them synchronously before it is sent. */
 const background = new Set<AbortController>();
 
 /** Registers a background request; call the returned function once it settles. */

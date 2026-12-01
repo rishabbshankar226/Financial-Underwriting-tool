@@ -1,5 +1,5 @@
 import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from "react";
-import { isEmbeddedWorkspace, preferenceStorage } from "./transport";
+import { preferenceStorage } from "./transport";
 
 export type Theme = "light" | "dark";
 const THEME_KEY = "spreadline.theme.v1";
@@ -26,8 +26,7 @@ const ThemeContext = createContext<{ theme: Theme; setTheme: (theme: Theme) => v
 export function ThemeRoot({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<Theme>(storedTheme);
   useLayoutEffect(() => {
-    // Standalone pages also theme the document canvas; the Streamlit host keeps its own page.
-    if (!isEmbeddedWorkspace()) document.documentElement.dataset.theme = theme;
+    document.documentElement.dataset.theme = theme;
   }, [theme]);
   function setTheme(next: Theme) {
     storeTheme(next);

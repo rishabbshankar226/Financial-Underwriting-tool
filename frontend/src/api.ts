@@ -102,7 +102,7 @@ export async function evaluate(
     );
   } catch (error) {
     // A browser network failure is a TypeError; anything else is a reason the request was not sent or
-    // completed (a timeout, a busy embedded host, a changed connection) and is kept for the message.
+    // completed (a timeout or a changed connection) and is kept for the message.
     const message = error instanceof Error ? error.message : String(error);
     const reason =
       error instanceof DOMException && error.name === "TimeoutError"

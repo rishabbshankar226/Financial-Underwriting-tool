@@ -57,8 +57,7 @@ export function PrimaryActions({
   );
 }
 
-/** Less frequent actions: editing the complete draft, example cases, import, the theme and, outside the
- * Streamlit host, disconnect. */
+/** Less frequent actions: editing the complete draft, example cases, import, the theme and disconnect. */
 export function MoreMenu({
   onEditDraft,
   onExample,

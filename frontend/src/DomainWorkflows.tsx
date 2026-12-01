@@ -22,7 +22,6 @@ import type { Factor } from "./contracts";
 import { isDecimal } from "./decimal";
 import { percentBeside } from "./format";
 import { TraceInspector, type InspectorData } from "./TraceInspector";
-import { isEmbeddedWorkspace } from "./transport";
 
 const consumerSample: FormValue = {
   applicant_name: "Synthetic consumer",
@@ -133,12 +132,6 @@ function useDomainRequest<T>(
     if (busy) return;
     const input = form.prepare(specs);
     if (!input) return;
-    if (isEmbeddedWorkspace()) {
-      setError(
-        "This testing host does not expose Consumer or SBA routes. Use the standalone workspace connected to the existing API.",
-      );
-      return;
-    }
     const controller = new AbortController();
     active.current?.abort();
     active.current = controller;
@@ -227,15 +220,6 @@ function SelectField({
       {error && <span className="fieldError">{error.message}</span>}
     </div>
   );
-}
-function TestingBoundary() {
-  return isEmbeddedWorkspace() ? (
-    <p className="analysisNotice">
-      The private Streamlit host is synthetic data only. Its existing bridge
-      supports commercial workflows; this screen requires the standalone API
-      connection.
-    </p>
-  ) : null;
 }
 
 export function ConsumerWorkflow({
@@ -341,7 +325,6 @@ export function ConsumerWorkflow({
           illustrative policy.
         </p>
       </header>
-      <TestingBoundary />
       <section className="panel">
         <label className="sampleSelector">
           Load sample case
@@ -598,7 +581,6 @@ export function SbaWorkflow({
           requirements.
         </p>
       </header>
-      <TestingBoundary />
       <section className="panel sourceNotice">
         <h2>Pinned workbook</h2>
         <p>

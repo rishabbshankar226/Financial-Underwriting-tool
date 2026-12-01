@@ -1,0 +1,16 @@
+.git
+.gitignore
+.DS_Store
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+backend/.venv/
+.spreadline-data/
+backend/.spreadline-data/
+frontend/node_modules/
+frontend/dist/
+frontend/test-results/
+frontend/playwright-report/
+docs/
+ease/
