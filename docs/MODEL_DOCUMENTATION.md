@@ -66,10 +66,10 @@ Internal reasons record exact raw comparisons, policy versions, commercial
 decline triggers, and unavailable factors with manual-review explanations. They
 are explanation records, not legally validated applicant notices. Optional
 saved cases retain immutable server-derived events and original receipts.
-HTTP routes require an authenticated operator credential before processing. New
-events record its server-configured identity; original archived actors and
-receipt bytes are preserved. Credential identity is not independently verified
-human identity. See [the implemented access contract](PRODUCTION_CONTRACT_APPROVAL.md).
+HTTP routes require a signed-in account before processing. New events record
+that account's id; original archived actors and receipt bytes are preserved. An
+account proves control of an email address, not independently verified human
+identity. See [security architecture](SECURITY_ARCHITECTURE.md).
 
 If a synthetic credit-file input participates in a consumer decision, documentation flags that a real system using consumer-report information may trigger parallel FCRA notice obligations. Spreadline performs no bureau pull.
 

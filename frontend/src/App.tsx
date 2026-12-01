@@ -34,6 +34,7 @@ import { HistoryView } from "./views/HistoryView";
 import { useAnalystWorkspace } from "./useAnalystWorkspace";
 import { SaveCaseDialog, DiscardTrackingDialog } from "./CaseDialogs";
 import { SavedCaseList, SavedContext, RecoveryPanel } from "./SavedCases";
+import { actorLabel } from "./actorLabel";
 import { SessionStatus } from "./components/SessionStatus";
 import { CommercialComposer } from "./CommercialComposer";
 import { ConsumerWorkflow, SbaWorkflow } from "./DomainWorkflows";
@@ -586,7 +587,7 @@ export default function App({ onDisconnect }: { onDisconnect?: () => void }) {
         <footer>
           Spreadline · Synthetic analyst demonstration ·{" "}
           {state.saved
-            ? `Saved revisions · recorded credential ${state.saved.view.snapshot.event.actor}`
+            ? `Saved revisions · recorded by ${actorLabel(state.saved.view.snapshot.event.actor)}`
             : "Unsaved session workspace"}
         </footer>
       </main>

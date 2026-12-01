@@ -5,7 +5,12 @@ WORKDIR /build/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
-RUN npm run build
+# Public Supabase values baked into the bundle. Render passes service env vars as build args.
+ARG VITE_SUPABASE_URL
+ARG VITE_SUPABASE_PUBLISHABLE_KEY
+RUN test -n "$VITE_SUPABASE_URL" && test -n "$VITE_SUPABASE_PUBLISHABLE_KEY" \
+    || (echo "Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY build args" >&2; exit 1)
+RUN VITE_SUPABASE_URL="$VITE_SUPABASE_URL" VITE_SUPABASE_PUBLISHABLE_KEY="$VITE_SUPABASE_PUBLISHABLE_KEY" npm run build
 
 FROM python:3.12-slim
 
@@ -27,4 +32,4 @@ COPY --from=frontend-build /build/frontend/dist ./frontend/dist
 WORKDIR /app/backend
 EXPOSE 8000
 
-CMD ["sh", "-c", "if [ -n \"${SPREADLINE_CASE_DB:-}\" ]; then mkdir -p \"$(dirname \"$SPREADLINE_CASE_DB\")\" && chmod 700 \"$(dirname \"$SPREADLINE_CASE_DB\")\"; fi; export SPREADLINE_BUILD_REVISION=\"${SPREADLINE_BUILD_REVISION:-${RENDER_GIT_COMMIT:-}}\"; exec python -m uvicorn app.main:app --host 0.0.0.0 --port \"${PORT:-8000}\""]
+CMD ["sh", "-c", "export SPREADLINE_BUILD_REVISION=\"${SPREADLINE_BUILD_REVISION:-${RENDER_GIT_COMMIT:-}}\"; exec python -m uvicorn app.main:app --host 0.0.0.0 --port \"${PORT:-8000}\""]

@@ -1,5 +1,5 @@
 import { test, expect } from "./authenticatedTest";
-import { TEST_API_TOKEN, startActions, startScreenTitle } from "./testCredentials";
+import { signIn, startActions, startScreenTitle } from "./testCredentials";
 import type { Page } from "@playwright/test";
 import { ALPINE_EXCEL } from "./easeHarness";
 
@@ -7,8 +7,7 @@ import { ALPINE_EXCEL } from "./easeHarness";
 
 async function connect(page: Page): Promise<void> {
   await page.goto("/");
-  await page.getByLabel("API token", { exact: true }).fill(TEST_API_TOKEN);
-  await page.getByRole("button", { name: "Connect workspace", exact: true }).click();
+  await signIn(page);
   await expect(page.getByRole("heading", { level: 1, name: startScreenTitle })).toBeVisible();
 }
 

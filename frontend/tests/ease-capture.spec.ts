@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { test, expect } from "./authenticatedTest";
 import { ALPINE_EXCEL, EASE_VIEWPORT, ScreenCapture, decisionReady } from "./easeHarness";
-import { TEST_API_TOKEN, moreActions, startActions, startScreenTitle } from "./testCredentials";
+import { TEST_ACCOUNT, moreActions, signIn, startActions, startScreenTitle } from "./testCredentials";
 
 // Ease-of-use screen capture and state probes for the standalone host. Screenshots are named by the
 // inventory IDs in ease/data/screens.md. Runs only with EASE_CAPTURE=1; it is not a regression test.
@@ -14,8 +14,7 @@ const HOST = "standalone";
 
 async function connect(page: Page): Promise<void> {
   await page.goto("/");
-  await page.getByLabel("API token", { exact: true }).fill(TEST_API_TOKEN);
-  await page.getByRole("button", { name: "Connect workspace", exact: true }).click();
+  await signIn(page);
   await expect(page.getByRole("heading", { level: 1, name: startScreenTitle })).toBeVisible();
 }
 
@@ -77,15 +76,15 @@ test("connect screens", async ({ page }) => {
   await page.goto("/");
   await capture.attempt("S08", () => capture.shot("S08", "connect"));
   await capture.attempt("S09", async () => {
-    await page.getByLabel("API token", { exact: true }).fill("x".repeat(40));
-    await page.getByRole("button", { name: "Connect workspace", exact: true }).click();
+    await page.getByLabel("Email", { exact: true }).fill(TEST_ACCOUNT.email);
+    await page.getByLabel("Password", { exact: true }).fill("not-the-right-password");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(page.getByRole("alert")).toBeVisible();
     capture.probe("connect.wrongToken", await alerts(page));
     await capture.shot("S09", "connect-error");
   });
   await capture.attempt("S15", async () => {
-    await page.getByLabel("API token", { exact: true }).fill(TEST_API_TOKEN);
-    await page.getByRole("button", { name: "Connect workspace", exact: true }).click();
+    await signIn(page);
     await expect(page.getByRole("heading", { level: 1, name: startScreenTitle })).toBeVisible();
     await capture.shot("S15", "start");
     capture.cover(["S10", "S12", "S14"], "S15-start");

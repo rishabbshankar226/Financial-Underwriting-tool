@@ -9,7 +9,7 @@ import {
   recordDecision,
   recordRatioTiles,
 } from "./easeHarness";
-import { TEST_API_TOKEN, startActions, startScreenTitle } from "./testCredentials";
+import { TEST_ACCOUNT, signIn, startActions, startScreenTitle } from "./testCredentials";
 
 // Ease-of-use tasks T1 to T6 on the standalone host, driven by accessible names only.
 // Setup outside a task's measured path goes through the plain page; measured actions go through TaskMeter.
@@ -22,8 +22,7 @@ let savedCaseId = "";
 
 async function connect(page: Page): Promise<void> {
   await page.goto("/");
-  await page.getByLabel("API token", { exact: true }).fill(TEST_API_TOKEN);
-  await page.getByRole("button", { name: "Connect workspace", exact: true }).click();
+  await signIn(page);
   await expect(page.getByRole("heading", { level: 1, name: startScreenTitle })).toBeVisible();
 }
 
@@ -36,10 +35,11 @@ async function connectToExample(page: Page): Promise<void> {
 test("T1 first run: connect screen to Alpine's decision and its reason", async ({ page }) => {
   const meter = new TaskMeter(page, "standalone", "T1");
   await page.goto("/");
-  await expect(page.getByRole("button", { name: "Connect workspace", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
   await meter.firstScreen();
-  await meter.fill(page.getByLabel("API token", { exact: true }), TEST_API_TOKEN);
-  await meter.click(page.getByRole("button", { name: "Connect workspace", exact: true }));
+  await meter.fill(page.getByLabel("Email", { exact: true }), TEST_ACCOUNT.email);
+  await meter.fill(page.getByLabel("Password", { exact: true }), TEST_ACCOUNT.password);
+  await meter.click(page.getByRole("button", { name: "Sign in", exact: true }));
   await meter.answer("start screen", [page.getByRole("heading", { level: 1, name: startScreenTitle })]);
   await meter.click(page.getByRole("button", { name: startActions.example, exact: true }));
   await meter.answer("decision and reason", [decisionReady(page)], { server: preparationReceived(page) });

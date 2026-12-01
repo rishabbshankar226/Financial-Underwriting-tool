@@ -1,12 +1,38 @@
-/** Credentials stay in this page's memory and are bound to one API origin. */
-import { clearSelectionHints } from "./memoryStorage";
-type Session = { token: string; origin: string; controller: AbortController };
-type AccessState = { connected: boolean; message: string };
-const tokenPattern = /^[A-Za-z0-9._~+/-]+=*$/;
+/** Account sessions. Requests are bound to one API origin and carry the account's current access token,
+ * read per request so a background token refresh never interrupts work in flight. */
+import { clearSelectionHints, pageJournal } from "./memoryStorage";
+
+export type Account = { userId: string; email: string | null };
+/** Returns the current access token, or null when the account session has ended. */
+export type TokenSource = () => Promise<string | null>;
+/** Tries once to renew the session after the API rejected it; resolves whether that worked. */
+export type SessionRenewal = () => Promise<boolean>;
+type Session = Account & {
+  origin: string;
+  controller: AbortController;
+  token: TokenSource;
+  renew: SessionRenewal;
+};
+type AccessState = {
+  connected: boolean;
+  message: string;
+  userId: string | null;
+  email: string | null;
+};
+
 const listeners = new Set<() => void>();
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 let session: Session | null = null;
-let state: AccessState = { connected: false, message: "" };
-const REQUEST_TIMEOUT_MS = 30_000;
+let journalOwner: string | null = null;
+let state: AccessState = {
+  connected: false,
+  message: "",
+  userId: null,
+  email: null,
+};
+export const REQUEST_TIMEOUT_MS = 30_000;
+export const SESSION_ENDED =
+  "Your session ended. Sign in again to review or retry pending work.";
 
 function apiUrl(base: string, request = false): URL {
   const url = new URL(base);
@@ -23,14 +49,13 @@ function apiUrl(base: string, request = false): URL {
     );
   return url;
 }
-function validToken(token: string): void {
-  if (token.length < 32 || token.length > 4096 || !tokenPattern.test(token))
-    throw new Error(
-      "Enter a valid API token containing 32 to 4,096 bearer characters.",
-    );
-}
 function publish(message = ""): void {
-  state = { connected: session !== null, message };
+  state = {
+    connected: session !== null,
+    message,
+    userId: session?.userId ?? null,
+    email: session?.email ?? null,
+  };
   for (const listener of listeners) listener();
 }
 export function subscribeAuthentication(listener: () => void): () => void {
@@ -40,38 +65,71 @@ export function subscribeAuthentication(listener: () => void): () => void {
   };
 }
 export const authenticationState = (): AccessState => state;
-export function clearApiCredential(message = ""): void {
+
+/** Opens (or keeps) the workspace for one account. Re-signing in as the same account keeps
+ * in-flight requests and pending-save tracking; a different account starts from a clean page journal. */
+export function setAccountSession(
+  account: Account,
+  base: string,
+  token: TokenSource,
+  renew: SessionRenewal = async () => false,
+): void {
+  if (!UUID.test(account.userId))
+    throw new Error("The sign-in service returned an invalid account.");
+  const origin = apiUrl(base).origin;
+  if (session && session.userId === account.userId && session.origin === origin) {
+    // Same account (for example a token refresh): update in place so requests in flight,
+    // which hold this session object, are not treated as belonging to a changed session.
+    session.email = account.email;
+    session.token = token;
+    session.renew = renew;
+    publish();
+    return;
+  }
+  session?.controller.abort();
+  if (journalOwner !== null && journalOwner !== account.userId)
+    pageJournal.clear();
+  journalOwner = account.userId;
+  session = {
+    ...account,
+    origin,
+    controller: new AbortController(),
+    token,
+    renew,
+  };
+  publish();
+}
+
+/** Signs this page out: cancels every request in flight. A pending save stays tracked for the same
+ * account to review after signing back in. */
+export function clearAccountSession(message = ""): void {
   session?.controller.abort();
   session = null;
   clearSelectionHints();
   publish(message);
 }
-export function setApiCredential(token: string, base: string): void {
-  validToken(token);
-  const origin = apiUrl(base).origin;
-  session?.controller.abort();
-  session = { token, origin, controller: new AbortController() };
-  publish();
-}
+
 export async function authenticatedFetch(
   url: string,
   init: RequestInit,
   transport: typeof fetch = fetch,
 ): Promise<Response> {
   const current = session;
-  if (!current)
-    throw new Error(
-      "Connect the workspace with an API token before sending requests.",
-    );
+  if (!current) throw new Error("Sign in before sending requests.");
   const target = apiUrl(url, true);
   if (target.origin !== current.origin)
-    throw new Error(
-      "The API origin changed. Reconnect before sending a credential.",
-    );
+    throw new Error("The API origin changed. Sign in again before sending requests.");
   const headers = new Headers(init.headers);
   if (headers.has("Authorization"))
     throw new Error("Caller-supplied authorization is not accepted.");
-  headers.set("Authorization", `Bearer ${current.token}`);
+  const token = await current.token();
+  if (current !== session || current.controller.signal.aborted)
+    throw new Error("The account session changed; review any pending write before retrying.");
+  if (!token) {
+    clearAccountSession(SESSION_ENDED);
+    throw new Error(SESSION_ENDED);
+  }
+  headers.set("Authorization", `Bearer ${token}`);
   const signals = [
     current.controller.signal,
     AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -89,53 +147,57 @@ export async function authenticatedFetch(
   if (current !== session || current.controller.signal.aborted) {
     await response.body?.cancel().catch(() => {});
     throw new Error(
-      "The API connection changed; review any pending write before retrying.",
+      "The account session changed; review any pending write before retrying.",
     );
   }
-  if (response.status === 401)
-    clearApiCredential(
-      "The API rejected the credential. Reconnect to review or retry pending work.",
-    );
+  if (response.status === 401) {
+    // Never resend automatically: renew once so the person can retry the exact write themselves.
+    const renewed = await current.renew().catch(() => false);
+    if (!renewed && current === session) clearAccountSession(SESSION_ENDED);
+  }
   return response;
 }
-export async function authenticateApi(
+
+/** Confirms the API accepts this access token before the workspace opens. */
+export async function confirmApiAccess(
   token: string,
   base: string,
   signal: AbortSignal,
-): Promise<void> {
-  validToken(token);
+): Promise<string> {
   const target = apiUrl(base);
-  target.pathname = target.pathname.replace(/\/$/, "") + "/openapi.json";
+  target.pathname = target.pathname.replace(/\/$/, "") + "/me";
   let response: Response;
   try {
     response = await fetch(target.href, {
       headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.any([
-        signal,
-        AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      ]),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
       redirect: "error",
       credentials: "omit",
       cache: "no-store",
       referrerPolicy: "no-referrer",
     });
   } catch {
+    if (signal.aborted) throw new Error("Sign-in cancelled.");
     throw new Error(
-      "Could not connect to the API. Check its address and availability, then try again.",
+      "Could not reach the workspace server. Check your connection, then try again.",
     );
   }
-  await response.body?.cancel().catch(() => {});
-  if (signal.aborted) throw new Error("Connection attempt cancelled.");
+  if (signal.aborted) throw new Error("Sign-in cancelled.");
   if (response.status === 401)
-    throw new Error("Credential rejected. Check the API token and try again.");
+    throw new Error("The workspace server did not accept this session. Sign in again.");
   if (response.status === 503)
     throw new Error(
-      "API access is unavailable. The operator must configure SPREADLINE_API_TOKEN and SPREADLINE_OPERATOR_ID.",
+      "The workspace server cannot check sign-ins right now. Try again in a minute.",
     );
-  if (
-    !response.ok ||
-    !response.headers.get("Content-Type")?.includes("application/json")
-  )
-    throw new Error(`API authentication check failed (${response.status}).`);
-  setApiCredential(token, base);
+  let body: unknown = null;
+  if (response.ok && response.headers.get("Content-Type")?.includes("application/json"))
+    body = await response.json().catch(() => null);
+  else await response.body?.cancel().catch(() => {});
+  const userId =
+    body && typeof body === "object" && "user_id" in body
+      ? (body as { user_id: unknown }).user_id
+      : null;
+  if (typeof userId !== "string" || !UUID.test(userId))
+    throw new Error(`The workspace server could not confirm sign-in (${response.status}).`);
+  return userId;
 }

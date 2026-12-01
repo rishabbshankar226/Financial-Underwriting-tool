@@ -4,7 +4,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { test as authTest } from "./authenticatedTest";
 import {
   TEST_API_ORIGIN,
-  TEST_API_TOKEN,
+  signIn,
   connectWorkspace,
   disconnect,
   openView,
@@ -22,8 +22,7 @@ const dated = JSON.parse(
 
 async function connect(page: Page): Promise<void> {
   await page.goto("/");
-  await page.getByLabel("API token", { exact: true }).fill(TEST_API_TOKEN);
-  await page.getByRole("button", { name: "Connect workspace", exact: true }).click();
+  await signIn(page);
   await expect(
     page.getByRole("heading", { level: 1, name: startScreenTitle }),
   ).toBeVisible();

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { actorLabel } from "./actorLabel";
 import { comparisonMatches, reviewFilename } from "./reviewPackage";
 import { useReviewDownload } from "./useReviewDownload";
 import { metricText } from "./metricDisplay";
@@ -96,11 +97,7 @@ export function Review({
               <div>
                 <dt>Recording</dt>
                 <dd>
-                  Actor: {s.event.actor} (
-                  {s.event.actor === "prototype-demo-unverified"
-                    ? "prototype demo, unverified"
-                    : "configured credential identity"}
-                  ) ·{" "}
+                  Recorded by {actorLabel(s.event.actor)} ·{" "}
                   {s.recording.source_status === "build_reported"
                     ? "build revision reported, unverified"
                     : "development build, unverified"}

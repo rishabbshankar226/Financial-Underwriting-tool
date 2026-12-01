@@ -1,4 +1,4 @@
-"""Explicit authenticated HTTP client for legacy API regression tests."""
+"""HTTP client signed in as synthetic account A unless a test supplies its own Authorization."""
 
 from __future__ import annotations
 
@@ -10,8 +10,10 @@ from starlette.types import ASGIApp
 if TYPE_CHECKING:
     from httpx2._types import CookieTypes
 
-TEST_API_TOKEN = "synthetic-backend-regression-secret-" + "t" * 48
-TEST_OPERATOR_ID = "backend-regression-operator"
+from accounts import USER_A, mint
+
+TEST_OPERATOR_ID = USER_A
+TEST_API_TOKEN = mint(USER_A)
 AUTHORIZATION_ASGI_HEADER = (b"authorization", ("Bearer " + TEST_API_TOKEN).encode("ascii"))
 
 

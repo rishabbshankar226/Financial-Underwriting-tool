@@ -43,7 +43,7 @@ test("connecting shows the start screen and evaluates nothing until a choice is 
   const problems = collectConsoleProblems(page);
   const posts: string[] = [];
   page.on("request", (request) => {
-    if (request.method() === "POST") posts.push(new URL(request.url()).pathname);
+    if (request.method() === "POST" && new URL(request.url()).origin === TEST_API_ORIGIN) posts.push(new URL(request.url()).pathname);
   });
   const start = await startScreen(page);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(startScreenTitle);
@@ -231,7 +231,7 @@ test("disconnect from the More menu returns to the access gate and clears financ
   await connectWorkspace(page);
   await expect(page.locator(".decision strong")).toHaveText("APPROVE");
   await disconnect(page);
-  await expect(page.getByLabel("API token", { exact: true })).toHaveValue("");
+  await expect(page.getByLabel("Password", { exact: true })).toHaveValue("");
   await expect(page.locator(".decision, .savedContext, .memo, .startScreen")).toHaveCount(0);
 });
 

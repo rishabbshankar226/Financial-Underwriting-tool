@@ -8,6 +8,21 @@ on:
 jobs:
   backend-and-gate:
     runs-on: ubuntu-latest
+    services:
+      # Storage tests clone a migrated template database per test (see backend/tests/conftest.py).
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: spreadline-ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      SPREADLINE_TEST_DATABASE_ADMIN_URL: postgresql://postgres:spreadline-ci@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -53,5 +68,10 @@ jobs:
           python -m pip check
       - name: Install test browser
         run: cd frontend && npx playwright install --with-deps chromium
+      - name: Start local Supabase (Auth, Postgres, Mailpit)
+        run: npx -y supabase@2.122.1 start -x realtime,storage-api,imgproxy,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
       - name: Browser regression tests
         run: cd frontend && npm run test:e2e
+      - name: Stop local Supabase
+        if: always()
+        run: npx -y supabase@2.122.1 stop --no-backup

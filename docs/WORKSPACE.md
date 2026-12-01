@@ -1,17 +1,20 @@
 # Analyst workspace
 
-After connecting, the workspace opens on a start screen and evaluates nothing until the analyst chooses **Try the example case** (the synthetic dated Alpine case), **Open saved case** or **Import case file (JSON)**. A tab with an unconfirmed saved write, or a remembered saved selection, skips the start screen and restores that state instead. Explicit legacy mode preserves undated intake and the legacy decision route. The browser formats backend values and manages local drafts; Python performs all financial calculations.
+After signing in, the workspace opens on a start screen and evaluates nothing until the analyst chooses **Try the example case** (the synthetic dated Alpine case), **Open saved case** or **Import case file (JSON)**. A tab with an unconfirmed saved write, or a remembered saved selection, skips the start screen and restores that state instead. Explicit legacy mode preserves undated intake and the legacy decision route. The browser formats backend values and manages local drafts; Python performs all financial calculations.
 
 ## Access
 
-Enter the configured operator token in **Connect workspace**. The workspace
-mounts only after a protected authentication check. The token stays in page
-memory and is sent only to the configured API origin; remote URLs require HTTPS.
-Reload, disconnect or a 401 requires re-entry. Requests have a 30-second deadline.
-**Disconnect workspace** (in **More**) cancels requests and clears visible financial data without deleting
-exact pending-write tracking. Reconnecting never submits a write automatically.
-The tab-local journal may contain financial inputs and requires an appropriate
-browser/host policy. See [security requirements](SECURITY_ARCHITECTURE.md).
+Sign in with your account email and password, or choose **Create an account**
+(the emailed confirmation link opens the workspace) or **Forgot password?**. The
+workspace mounts only after the API accepts the session (`GET /me`). The
+session lasts for the browser tab: reloads keep you signed in, closing the tab
+signs you out. Access tokens are sent only to the configured API origin; remote
+URLs require HTTPS. Requests have a 30-second deadline. **Sign out** (in
+**More**) cancels requests and clears visible financial data without deleting
+exact pending-write tracking for that account; signing back in never submits a
+write automatically, and signing in as a different account clears it. Saved
+cases are private to the account that saved them. The in-page journal may
+contain financial inputs. See [security requirements](SECURITY_ARCHITECTURE.md).
 
 ## Layout
 

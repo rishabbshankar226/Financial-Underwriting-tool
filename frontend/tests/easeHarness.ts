@@ -27,7 +27,9 @@ type Ceiling = { steps: number; inputs: number; controls: number; wait: number }
 const WAIT_HEADROOM_MS = 2500;
 const CEILINGS: Record<Host, Partial<Record<TaskId, Ceiling>>> = {
   standalone: {
-    T1: { steps: 2, inputs: 1, controls: 2, wait: 5707 },
+    // Accounts (Supabase sign-in) replaced the one-field token gate: email + password are 2 inputs, and the
+    // first screen adds Create an account and Forgot password beside Sign in (5 controls, was 2).
+    T1: { steps: 2, inputs: 2, controls: 5, wait: 5707 },
     // UX-1 brings the 7 workspace tabs + Overview above the fold (1440x900), and UX-3 adds 7 definition toggles.
     T2: { steps: 0, inputs: 0, controls: 26, wait: 0 },
     T3: { steps: 6, inputs: 2, controls: 26, wait: 184 },

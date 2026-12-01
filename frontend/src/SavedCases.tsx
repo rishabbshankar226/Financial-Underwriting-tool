@@ -13,6 +13,7 @@ import type { EditableField, StoredSelection } from "./workspace";
 import type { useAnalystWorkspace } from "./useAnalystWorkspace";
 import type { StoredComparison } from "./scenarioContracts";
 import { PagedJson } from "./components/PagedJson";
+import { actorLabel } from "./actorLabel";
 import { formatDecimal } from "./decimal";
 import { describeFieldPath } from "./fieldCatalog";
 import { exactValueText } from "./format";
@@ -393,11 +394,8 @@ export function SavedHistory({
         <p>Previous saved selection; its recommendation is inactive.</p>
       )}
       <p>
-        Original accepted revisions and server-recorded events. Recorded actor:{" "}
-        {event.actor}.
-        {event.actor === "prototype-demo-unverified"
-          ? " Archived demonstration identity."
-          : " Configured credential identity."}
+        Original accepted revisions and server-recorded events. Recorded by{" "}
+        {actorLabel(event.actor)}.
       </p>
       {pages.loading && <p role="status">Loading revisions…</p>}
       {pages.error && <p role="alert">{pages.error}</p>}
@@ -569,7 +567,7 @@ export function RecoveryPanel({
               </strong>
               {w.writeError?.status === 409
                 ? " · Inspect saved records before explicitly discarding or creating a new operation key."
-                : " · A timeout, network drop or rejected credential does not mean the write was undone."}
+                : " · A timeout, network drop or ended session does not mean the write was undone."}
             </p>
           )}
           {w.operation && <Proposal operation={w.operation} />}

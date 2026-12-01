@@ -1,6 +1,7 @@
 import mimetypes
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
@@ -12,12 +13,13 @@ from .analysis_routes import install_analysis_openapi, owns_analysis_json
 from .analysis_routes import router as analysis_router
 from .assessment import assess_commercial
 from .assessment_contracts import CommercialAssessment, CommercialAssessmentRequest
-from .authentication import OperatorAuthenticationMiddleware
+from .authentication import AccountAuthenticationMiddleware, authenticated_user
 from .case_routes import install_case_openapi, owns_case_json
 from .case_routes import router as case_router
 from .cases import CaseStoreError
 from .comparison_routes import install_comparison_openapi, owns_comparison_json
 from .comparison_routes import router as comparison_router
+from .database import close_all
 from .decision import decide_commercial, decide_consumer
 from .ingestion import parse_structured
 from .json_transport import ContractValidationError, install_contract_openapi, read_contract
@@ -29,7 +31,14 @@ from .scenario_routes import router as scenario_router
 from .schemas import DISCLAIMER, CommercialRequest, ConsumerRequest, Decision, SBACase, SBAScreenResult
 from .static_ui import resolve_ui_asset, static_ui_dir
 
-app = FastAPI(title="Spreadline", version="0.1.0", description=DISCLAIMER)
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    yield
+    close_all()
+
+
+app = FastAPI(title="Spreadline", version="0.1.0", description=DISCLAIMER, lifespan=lifespan)
 
 
 def _cors_origins() -> list[str]:
@@ -86,7 +95,7 @@ async def validate_raw_json(
 
 
 app.add_middleware(RequestBodyLimitMiddleware)
-app.add_middleware(OperatorAuthenticationMiddleware)
+app.add_middleware(AccountAuthenticationMiddleware)
 
 # CORS wraps body limits and validation so rejected requests remain readable.
 app.add_middleware(
@@ -128,6 +137,12 @@ async def contract_validation_error(request: Request, exc: ContractValidationErr
 @app.get("/health")
 def health() -> JsonObject:
     return {"status": "ok"}
+
+
+@app.get("/me")
+def me() -> JsonObject:
+    """Confirms the API accepts this account session; the UI calls it right after sign-in."""
+    return {"user_id": authenticated_user()}
 
 
 @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)

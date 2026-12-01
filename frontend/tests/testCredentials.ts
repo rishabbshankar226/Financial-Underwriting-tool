@@ -1,8 +1,13 @@
 import { expect, type Page } from "@playwright/test";
 
 export const TEST_API_ORIGIN = "http://127.0.0.1:8000";
-export const TEST_API_TOKEN = "spreadline-playwright-only-credential-20261014";
-export const TEST_OPERATOR_ID = "playwright_operator";
+
+/** Synthetic accounts that exist only on the local Supabase stack (created by tests/globalSetup.ts). */
+export type TestAccount = { email: string; password: string };
+export const TEST_ACCOUNT: TestAccount = { email: "analyst-a@spreadline.test", password: "local-e2e-analyst-a-2026" };
+export const OTHER_ACCOUNT: TestAccount = { email: "analyst-b@spreadline.test", password: "local-e2e-analyst-b-2026" };
+/** How the workspace names the signed-in account as the recorded actor. */
+export const SELF_ACTOR = "you (this account)";
 
 // Workspace copy that specs act on lives here, so a rename touches only this file.
 export const startScreenTitle = "Start a credit analysis";
@@ -16,7 +21,7 @@ export const moreActions = {
   legacyExample: "Load legacy example case",
   import: "Import case file (JSON)",
   theme: "Dark theme",
-  disconnect: "Disconnect workspace",
+  disconnect: "Sign out",
 } as const;
 export type MoreAction = keyof typeof moreActions;
 export const analysisNotices = {
@@ -34,10 +39,22 @@ export async function enterWorkspace(page: Page, options: { example?: boolean; t
     await start.getByRole("button", { name: startActions.example, exact: true }).click();
 }
 
-/** Connects with the test credential, then enters the workspace as `enterWorkspace` does. */
-export async function connectWorkspace(page: Page, options: { example?: boolean } = {}): Promise<void> {
-  await page.getByLabel("API token", { exact: true }).fill(TEST_API_TOKEN);
-  await page.getByRole("button", { name: "Connect workspace", exact: true }).click();
+/** Signs in through the account form. */
+export async function signIn(page: Page, account: TestAccount = TEST_ACCOUNT): Promise<void> {
+  await page.getByLabel("Email", { exact: true }).fill(account.email);
+  await page.getByLabel("Password", { exact: true }).fill(account.password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+}
+
+/** Signs in as the test account when the sign-in form is showing (a reload keeps the tab's session),
+ * then enters the workspace as `enterWorkspace` does. */
+export async function connectWorkspace(
+  page: Page,
+  options: { example?: boolean; account?: TestAccount } = {},
+): Promise<void> {
+  const email = page.getByLabel("Email", { exact: true });
+  await expect(email.or(page.locator(".startScreen")).or(page.locator(".decision")).first()).toBeVisible();
+  if (await email.isVisible()) await signIn(page, options.account);
   await enterWorkspace(page, options);
 }
 
