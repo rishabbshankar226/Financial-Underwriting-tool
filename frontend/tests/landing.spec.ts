@@ -43,7 +43,7 @@ test("connecting shows the start screen and evaluates nothing until a choice is 
   const problems = collectConsoleProblems(page);
   const posts: string[] = [];
   page.on("request", (request) => {
-    if (request.method() === "POST") posts.push(new URL(request.url()).pathname);
+    if (request.method() === "POST" && new URL(request.url()).origin === TEST_API_ORIGIN) posts.push(new URL(request.url()).pathname);
   });
   const start = await startScreen(page);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(startScreenTitle);

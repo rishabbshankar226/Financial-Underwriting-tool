@@ -7,6 +7,7 @@ import {
   collectConsoleProblems,
   expectNoOverflow,
   disconnect,
+  TEST_API_ORIGIN,
 } from "./testCredentials";
 import { parseWorkbook } from "../src/excel/workbookReader";
 import { makeCreate, RECOVERY_KEY } from "../src/caseRecovery";
@@ -36,7 +37,7 @@ test("Excel upload stays local until explicit evaluation and sends the existing 
   const problems = collectConsoleProblems(page),
     posts: string[] = [];
   page.on("request", (r) => {
-    if (r.method() === "POST") posts.push(new URL(r.url()).pathname);
+    if (r.method() === "POST" && new URL(r.url()).origin === TEST_API_ORIGIN) posts.push(new URL(r.url()).pathname);
   });
   await open(page);
   const download = page.waitForEvent("download");
@@ -150,7 +151,7 @@ test("Excel review fits mobile and desktop and clears on disconnect", async ({
   }
   await disconnect(page);
   await expect(
-    page.getByRole("heading", { name: "Connect the workspace", exact: true }),
+    page.getByRole("heading", { name: "Sign in", exact: true }),
   ).toBeVisible();
   await connectWorkspace(page, { example: false });
   await page
@@ -289,7 +290,7 @@ test("Excel intake preserves and blocks evaluation around an exact pending write
   await connectWorkspace(page, { example: false });
   const posts: string[] = [];
   page.on("request", (r) => {
-    if (r.method() === "POST") posts.push(r.url());
+    if (r.method() === "POST" && new URL(r.url()).origin === TEST_API_ORIGIN) posts.push(r.url());
   });
   await page.getByRole("button", { name: "Excel intake", exact: true }).click();
   await page.getByLabel("Excel workbook", { exact: true }).setInputFiles(path);
@@ -327,7 +328,7 @@ test("clearing an earlier guarantor is blocked locally and can be corrected", as
   const problems = collectConsoleProblems(page), posts: string[] = [];
   await open(page);
   page.on("request", (request) => {
-    if (request.method() === "POST") posts.push(new URL(request.url()).pathname);
+    if (request.method() === "POST" && new URL(request.url()).origin === TEST_API_ORIGIN) posts.push(new URL(request.url()).pathname);
   });
   await page.getByLabel("Excel workbook", { exact: true }).setInputFiles({
     name: "two-guarantors.xlsx",
@@ -367,7 +368,7 @@ test("invalid native dates are rejected before review or evaluation", async ({ p
   );
   const posts: string[] = [], problems = collectConsoleProblems(page);
   await open(page);
-  page.on("request", (request) => { if (request.method() === "POST") posts.push(request.url()); });
+  page.on("request", (request) => { if (request.method() === "POST" && new URL(request.url()).origin === TEST_API_ORIGIN) posts.push(request.url()); });
   await page.getByLabel("Excel workbook", { exact: true }).setInputFiles({
     name: "invalid-date.xlsx",
     mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

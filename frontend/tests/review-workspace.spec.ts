@@ -99,7 +99,7 @@ test("known storage with unsupported financial definitions exports the original 
 test("pending recovery remains byte-identical while a current original is exported", async ({ page, request }) => {
   const original = await create(request), pending = JSON.stringify(makeCreate(input, "Pending synthetic other case"));
   // The read-only analysis route may run while a write is pending; nothing else may POST.
-  let posts: string[] = []; page.on("request", r => { if (r.method() === "POST" && !new URL(r.url()).pathname.endsWith("/analysis")) posts.push(new URL(r.url()).pathname); });
+  let posts: string[] = []; page.on("request", r => { if (r.method() === "POST" && new URL(r.url()).port === "8000" && !new URL(r.url()).pathname.endsWith("/analysis")) posts.push(new URL(r.url()).pathname); });
   await open(page, original.snapshot, undefined, pending);
   await expect(page.locator(".reviewWorkspace")).toContainText("Pending work is excluded");
   const parsed = JSON.parse((await download(page)).text);

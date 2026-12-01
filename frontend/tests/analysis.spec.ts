@@ -285,7 +285,7 @@ test("saved revisions are analyzed by the retained-policy route without stateles
   expect(expected.source).toBe("saved_revision");
   const paths: string[] = [];
   page.on("request", (r) => {
-    if (r.method() === "POST") paths.push(new URL(r.url()).pathname);
+    if (r.method() === "POST" && new URL(r.url()).origin === TEST_API_ORIGIN) paths.push(new URL(r.url()).pathname);
   });
   await page.goto("/");
   await connectWorkspace(page, { example: false });

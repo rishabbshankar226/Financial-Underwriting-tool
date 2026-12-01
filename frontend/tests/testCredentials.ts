@@ -46,12 +46,15 @@ export async function signIn(page: Page, account: TestAccount = TEST_ACCOUNT): P
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
 }
 
-/** Signs in as the test account, then enters the workspace as `enterWorkspace` does. */
+/** Signs in as the test account when the sign-in form is showing (a reload keeps the tab's session),
+ * then enters the workspace as `enterWorkspace` does. */
 export async function connectWorkspace(
   page: Page,
   options: { example?: boolean; account?: TestAccount } = {},
 ): Promise<void> {
-  await signIn(page, options.account);
+  const email = page.getByLabel("Email", { exact: true });
+  await expect(email.or(page.locator(".startScreen")).or(page.locator(".decision")).first()).toBeVisible();
+  if (await email.isVisible()) await signIn(page, options.account);
   await enterWorkspace(page, options);
 }
 
