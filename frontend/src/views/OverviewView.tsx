@@ -2,10 +2,11 @@ import { useId, type ReactNode } from "react";
 import type { CommercialAnalysis, MatchedRule } from "../analysisContracts";
 import type { Assessment, Metric } from "../contracts";
 import { formatMultiple } from "../decimal";
-import { periodLabel } from "../fieldCatalog";
+import { assumptionField, periodLabel } from "../fieldCatalog";
 import { fieldValueText, metricValueText, moneyMagnitudeText, moneyText, ratioPercentText, signedMetricText, WITH_CENTS } from "../format";
 import { useAnalysis, type AnalysisState } from "../useAnalysis";
 import type { WorkspaceView } from "../workspaceSelectors";
+import type { OpenEditor } from "./EditButton";
 import { capacityFit, constraintLabels, factorStatusText as statusText } from "./KpiTiles";
 import { TrendChart } from "./TrendChart";
 
@@ -89,7 +90,17 @@ function Explanation({ analysis }: { analysis: CommercialAnalysis }) {
   );
 }
 
-function Capacity({ analysis, assessment }: { analysis: CommercialAnalysis; assessment: Assessment }) {
+function Capacity({
+  analysis,
+  assessment,
+  canEdit,
+  onEdit,
+}: {
+  analysis: CommercialAnalysis;
+  assessment: Assessment;
+  canEdit?: boolean;
+  onEdit?: OpenEditor;
+}) {
   const capacity = analysis.debt_capacity,
     loan = assessment.normalized_input.proposed_loan;
   const breakeven = (kind: "approval_minimum" | "decline_floor") => {
@@ -100,6 +111,14 @@ function Capacity({ analysis, assessment }: { analysis: CommercialAnalysis; asse
   const approval = breakeven("approval_minimum"),
     decline = breakeven("decline_floor");
   const fit = capacityFit(capacity);
+  const principalField = assumptionField(
+    assessment.normalized_input,
+    "dated",
+    "/proposed_loan",
+    "amount",
+    loan.amount,
+  );
+  const maxPrincipal = capacity.max_principal.reported_value ?? capacity.max_principal.raw_value;
   return (
     <>
       <p>
@@ -165,6 +184,32 @@ function Capacity({ analysis, assessment }: { analysis: CommercialAnalysis; asse
         ))}
       </ul>
       <p className="fine">Policy arithmetic at the approval minimums, holding every other input fixed. It is not a credit approval.</p>
+      {canEdit && onEdit && (
+        <div className="actions">
+          <button
+            type="button"
+            onClick={(event) => onEdit(principalField, event.currentTarget)}
+          >
+            Adjust requested principal
+          </button>
+          {fit === "over" && capacity.max_principal.status === "available" && maxPrincipal && (
+            <button
+              type="button"
+              onClick={(event) =>
+                onEdit(principalField, event.currentTarget, {
+                  path: principalField.path,
+                  prior: principalField.value,
+                  next: maxPrincipal,
+                  rationale: "Align requested principal with policy capacity",
+                  at: "unverified proposal",
+                })
+              }
+            >
+              Test policy maximum principal
+            </button>
+          )}
+        </div>
+      )}
     </>
   );
 }
@@ -192,7 +237,15 @@ function Trends({ assessment }: { assessment: Assessment }) {
 }
 
 /** The decision's reasons, the loan size the policy minimums allow, and how the business has trended. */
-export function OverviewView({ view }: { view: WorkspaceView }) {
+export function OverviewView({
+  view,
+  canEdit,
+  onEdit,
+}: {
+  view: WorkspaceView;
+  canEdit?: boolean;
+  onEdit?: OpenEditor;
+}) {
   const { state, retry } = useAnalysis();
   const { assessment } = view;
   if (view.ready && view.accepted?.mode === "legacy")
@@ -218,7 +271,16 @@ export function OverviewView({ view }: { view: WorkspaceView }) {
         {analysis ? <Explanation analysis={analysis} /> : <AnalysisPending state={state} retry={retry} />}
       </Panel>
       <Panel title="Debt capacity" className="overviewCapacity">
-        {analysis ? <Capacity analysis={analysis} assessment={assessment} /> : <AnalysisPending state={state} />}
+        {analysis ? (
+          <Capacity
+            analysis={analysis}
+            assessment={assessment}
+            canEdit={canEdit}
+            onEdit={onEdit}
+          />
+        ) : (
+          <AnalysisPending state={state} />
+        )}
       </Panel>
       <Panel title="Trends" className="overviewTrends">
         <Trends assessment={assessment} />

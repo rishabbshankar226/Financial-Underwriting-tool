@@ -117,7 +117,7 @@ export default function EditDialog({
         </label>
         <small id="edit-value-help">
           {field.unit === "%"
-            ? "Percentage, such as 10.5"
+            ? "Percentage, such as 10.5 or 10.5% (stored as 0.105)"
             : field.integer
               ? "Whole months, such as 120"
               : "Dollar amount, such as 600,000"}

@@ -200,7 +200,7 @@ body {
 main {
   max-width: 1280px;
   margin: auto;
-  padding: var(--space-7);
+  padding: var(--space-3) var(--space-7) var(--space-6);
 }
 h1 {
   font-size: var(--fs-28);
@@ -282,13 +282,33 @@ pre {
   letter-spacing: 0.08em;
   font-weight: 600;
 }
+.embeddedWorkspace .hostingNotice {
+  padding: var(--space-1) var(--space-5);
+}
+.embeddedWorkspace main {
+  padding-top: var(--space-2);
+}
+.embeddedWorkspace .primaryNavigation {
+  margin: var(--space-1) 0;
+}
+.embeddedWorkspace .caseHeader,
+.embeddedWorkspace .environmentWarning {
+  margin-bottom: var(--space-1);
+}
+.embeddedWorkspace .modelScope {
+  margin: var(--space-1) 0;
+  padding: var(--space-1) var(--space-3);
+}
+.embeddedWorkspace .workspaceTabs {
+  margin: var(--space-1) 0 var(--space-3);
+}
 .workspaceBrand {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3) var(--space-5);
-  padding-bottom: var(--space-4);
-  margin-bottom: var(--space-6);
+  gap: var(--space-2) var(--space-4);
+  padding-bottom: var(--space-2);
+  margin-bottom: var(--space-1);
   border-bottom: 1px solid var(--border);
 }
 .wordmark {
@@ -325,10 +345,19 @@ pre {
   margin-left: auto;
 }
 .caseHeader {
-  margin-bottom: var(--space-4);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-4);
+  margin-bottom: var(--space-2);
 }
 .caseHeader h1 {
-  margin: 0 0 var(--space-2);
+  margin: 0;
+  font-size: var(--fs-24);
+}
+.caseHeader .legacyNote {
+  flex-basis: 100%;
 }
 .caseMeta {
   display: flex;
@@ -503,7 +532,7 @@ input[type="file"].primary::file-selector-button {
 .workspaceTabs {
   display: flex;
   gap: var(--space-6);
-  margin: var(--space-6) 0 var(--space-5);
+  margin: var(--space-2) 0 var(--space-4);
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
   scrollbar-width: thin;
@@ -541,10 +570,10 @@ input[type="file"].primary::file-selector-button {
 .context {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2) var(--space-6);
+  gap: var(--space-1) var(--space-5);
   font-size: var(--fs-12);
   color: var(--muted);
-  margin-top: var(--space-4);
+  margin-top: var(--space-2);
 }
 .context > span {
   flex: 1 1 240px;
@@ -687,8 +716,8 @@ dialog textarea,
   flex-wrap: wrap;
   align-items: baseline;
   gap: var(--space-1) var(--space-3);
-  margin: 0 0 var(--space-4);
-  padding: var(--space-2) var(--space-4);
+  margin: 0 0 var(--space-2);
+  padding: var(--space-1) var(--space-3);
   background: var(--sunken);
   border-color: var(--border);
 }
@@ -738,9 +767,9 @@ dialog textarea,
 .decision {
   display: flex;
   align-items: stretch;
-  gap: var(--space-2) var(--space-6);
-  margin: var(--space-4) 0 0;
-  padding: var(--space-4) var(--space-5);
+  gap: var(--space-2) var(--space-5);
+  margin: var(--space-1) 0 0;
+  padding: var(--space-2) var(--space-4);
   border: 1px solid var(--positive-border);
   border-left-width: 6px;
   border-radius: var(--radius);
@@ -824,18 +853,23 @@ dialog textarea,
 .kpiTiles {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
-  margin-top: var(--space-4);
+  margin-top: var(--space-2);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
   overflow: hidden;
 }
+.kpiTiles[data-stale="true"] {
+  opacity: 0.65;
+  border-style: dashed;
+}
 .kpiTile {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: 2px;
   min-width: 0;
-  padding: var(--space-4);
+  padding: var(--space-2) var(--space-3);
   border-left: 1px solid var(--border);
 }
 .kpiTile:first-child {
@@ -844,9 +878,10 @@ dialog textarea,
 .kpiLabel {
   font-size: var(--fs-13);
   color: var(--muted);
+  padding-right: 36px;
 }
 .kpiTile strong {
-  font-size: var(--fs-24);
+  font-size: var(--fs-20);
   font-weight: 600;
   letter-spacing: -0.02em;
   overflow-wrap: anywhere;
@@ -888,7 +923,7 @@ dialog textarea,
 }
 .kpiTile small {
   font-size: var(--fs-12);
-  line-height: 1.5;
+  line-height: 1.35;
   color: var(--subtle);
 }
 .kpiTile .kpiCushion {
@@ -1293,9 +1328,9 @@ summary {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: var(--space-2);
-  margin: var(--space-4) 0;
-  padding: var(--space-4);
+  gap: var(--space-1);
+  margin: var(--space-2) 0;
+  padding: var(--space-3);
   border: 1px solid var(--accent-border);
   border-radius: var(--radius);
   background: var(--accent-soft);
@@ -1820,7 +1855,7 @@ textarea {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
-  margin: var(--space-6) 0;
+  margin: var(--space-2) 0;
 }
 .primaryNavigation button {
   flex: 1 1 160px;
@@ -1839,7 +1874,7 @@ textarea {
   align-items: center;
   gap: var(--space-2) var(--space-4);
   font-size: var(--fs-12);
-  padding: var(--space-3) 0;
+  padding: var(--space-1) 0;
   color: var(--muted);
   overflow-wrap: anywhere;
 }
@@ -2027,15 +2062,27 @@ textarea {
   overflow-wrap: anywhere;
 }
 .modelScope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
-  padding: var(--space-4);
-  margin: var(--space-4) 0;
-  font-size: var(--fs-14);
+  padding: var(--space-2) var(--space-3);
+  margin: var(--space-2) 0;
+  font-size: var(--fs-12);
 }
 .modelScope p {
-  margin-top: 0;
+  margin: 0;
+}
+.modelScope > details {
+  flex-basis: auto;
+}
+.modelScope > details[open] {
+  flex-basis: 100%;
+  margin-top: var(--space-1);
 }
 .modelScope > p {
   max-width: 70ch;
@@ -2226,3 +2273,129 @@ textarea {
 .excelImport .fieldError, .excelImport small, .excelImport label { overflow-wrap: anywhere; }
 .startScreen .startOption:first-child { grid-column: 1 / -1; min-width: 0; }
 .excelReadingSkeleton span { display: block; height: 44px; opacity: 0.45; background: var(--border); border-radius: 4px; }
+
+/* UX improvements: inline definitions, memo summary/commentary, combined spread, CSV toolbars */
+.decisionNoteRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.infoChip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 999px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--muted);
+  font-size: var(--fs-12);
+  font-weight: 600;
+}
+@media (hover: hover) {
+  .infoChip:hover {
+    background: var(--control-hover);
+    border-color: var(--control-border);
+    color: var(--text);
+  }
+}
+.kpiInfoButton {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+}
+.inlineDefinition {
+  margin: var(--space-1) 0 0;
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--sunken);
+  border: 1px solid var(--border);
+  font-size: var(--fs-12);
+  line-height: 1.5;
+  color: var(--text);
+}
+.composerToolbar,
+.spreadToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+.composerToolbar .sampleSelector,
+.spreadToolbar .spreadMode,
+.spreadToolbar .sampleSelector {
+  margin-bottom: 0;
+  flex: 1 1 260px;
+}
+.syncDatesButton {
+  margin-top: var(--space-3);
+}
+.spreadSubvalue {
+  display: block;
+  font-size: var(--fs-12);
+  color: var(--subtle);
+}
+.spreadPeriodHint {
+  margin-top: 0;
+  margin-bottom: var(--space-3);
+}
+.memoSummary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: var(--space-3);
+  padding: var(--space-3);
+  margin: var(--space-3) 0;
+  background: var(--sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.memoSummary dt {
+  font-size: var(--fs-12);
+  color: var(--subtle);
+}
+.memoSummary dd {
+  margin: var(--space-1) 0 0;
+  font-size: var(--fs-13);
+  font-weight: 500;
+}
+.memoCommentary {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-5);
+}
+.memoCommentary label {
+  font-size: var(--fs-14);
+  font-weight: 500;
+}
+.memoCommentary textarea {
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  color: var(--text);
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-sm);
+  font: inherit;
+}
+.memoCommentary small {
+  color: var(--subtle);
+}
+.saveDraftSummary {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  margin: var(--space-2) 0;
+  background: var(--sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.saveDraftSummary small {
+  color: var(--muted);
+}

@@ -1,3 +1,4 @@
+import { useId, useState } from "react";
 import { useAnalysis, type AnalysisState } from "../useAnalysis";
 import type { WorkspaceView } from "../workspaceSelectors";
 
@@ -26,6 +27,8 @@ const scoreDefinition =
 /** `.decision strong` holds only the status word; specs and the Streamlit host read it. */
 export function DecisionBar({ view }: { view: WorkspaceView }) {
   const { state } = useAnalysis();
+  const [showScoreInfo, setShowScoreInfo] = useState(false);
+  const infoId = useId();
   return (
     <section
       className="decision"
@@ -39,7 +42,26 @@ export function DecisionBar({ view }: { view: WorkspaceView }) {
       </div>
       <div className="decisionReason">
         <p>{reason(view, state)}</p>
-        <small title={view.decision ? scoreDefinition : undefined}>{view.decisionNote}</small>
+        <div className="decisionNoteRow">
+          <small title={view.decision ? scoreDefinition : undefined}>{view.decisionNote}</small>
+          {view.decision && (
+            <button
+              type="button"
+              className="infoChip"
+              aria-expanded={showScoreInfo}
+              aria-controls={showScoreInfo ? infoId : undefined}
+              aria-label="Explain illustrative score"
+              onClick={() => setShowScoreInfo((open) => !open)}
+            >
+              ?
+            </button>
+          )}
+        </div>
+        {view.decision && showScoreInfo && (
+          <p id={infoId} className="inlineDefinition">
+            {scoreDefinition}
+          </p>
+        )}
         {view.previous && <small className="previousResult">Previous result: {view.previous.toUpperCase()} (inactive)</small>}
       </div>
     </section>

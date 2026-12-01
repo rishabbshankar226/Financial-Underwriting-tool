@@ -15,9 +15,10 @@ export function useEditController(
   return {
     editing,
     proposal,
-    open(field: EditableField, element: HTMLElement) {
+    open(field: EditableField, element: HTMLElement, reviewed?: EditEvent) {
       opener.current = element;
       setEditing(field);
+      setProposal(reviewed);
     },
     /** Reopens a conflicted saved write with its proposed value and rationale. */
     review(field: EditableField, reviewed: EditEvent, element: HTMLElement) {
@@ -28,6 +29,7 @@ export function useEditController(
     /** Closes the editor because an evaluation started. */
     dismiss() {
       setEditing(null);
+      setProposal(undefined);
     },
     cancel,
     submit(event: EditEvent) {

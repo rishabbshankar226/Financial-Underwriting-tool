@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useAnalysis } from "../useAnalysis";
 import { formatDecimal, formatRatioPercent } from "../decimal";
 import { metricText } from "../metricDisplay";
+import { buildScheduleCsv, downloadCsvFile, safeCsvFilename } from "../csvExport";
 
 export function ModelScope() {
   return (
@@ -80,20 +81,39 @@ export function AnalysisPanels({
               </p>
               {analysis.amortization.status === "available" && (
                 <>
-                  <label className="sampleSelector">
-                    Schedule granularity
-                    <select
-                      value={monthly ? "monthly" : "annual"}
-                      onChange={(event) =>
-                        setMonthly(event.target.value === "monthly")
-                      }
+                  <div className="spreadToolbar">
+                    <label className="sampleSelector">
+                      Schedule granularity
+                      <select
+                        value={monthly ? "monthly" : "annual"}
+                        onChange={(event) =>
+                          setMonthly(event.target.value === "monthly")
+                        }
+                      >
+                        <option value="monthly">
+                          Monthly · first 360 months
+                        </option>
+                        <option value="annual">Annual · full loan term</option>
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const csv = buildScheduleCsv(analysis, monthly);
+                        downloadCsvFile(
+                          safeCsvFilename(
+                            "schedule",
+                            analysis.baseline?.case_id ?? null,
+                            analysis.baseline?.revision ?? null,
+                            analysis.assumptions_as_of,
+                          ),
+                          csv,
+                        );
+                      }}
                     >
-                      <option value="monthly">
-                        Monthly · first 360 months
-                      </option>
-                      <option value="annual">Annual · full loan term</option>
-                    </select>
-                  </label>
+                      Export schedule CSV
+                    </button>
+                  </div>
                   <div
                     className="tableScroll scheduleScroll"
                     tabIndex={0}

@@ -22,6 +22,7 @@ import {
 } from "../decimal";
 import { factorValueText, moneyText } from "../format";
 import { metricText } from "../metricDisplay";
+import { buildSpreadCsv, downloadCsvFile, safeCsvFilename } from "../csvExport";
 import { EditButton, type OpenEditor } from "./EditButton";
 import { useAnalysis } from "../useAnalysis";
 import type { AnalysisLine } from "../analysisContracts";
@@ -35,6 +36,8 @@ export function SpreadView({
   assessment,
   decision,
   index,
+  caseId,
+  revision,
   onSelectPeriod,
   onEdit,
 }: {
@@ -45,6 +48,8 @@ export function SpreadView({
   assessment: Assessment | null;
   decision: Decision | null;
   index: number;
+  caseId?: string | null;
+  revision?: number | null;
   onSelectPeriod: (index: number) => void;
   onEdit: OpenEditor;
 }) {
@@ -69,6 +74,21 @@ export function SpreadView({
     opener.current = element;
     setFactId(metric.fact_id);
   }
+  function analysisRatioText(
+    mode: "common" | "change",
+    key: string,
+    period: number,
+  ) {
+    if (analysis.status !== "ready") return "Analysis unavailable";
+    const data = analysis.analysis.periods[period],
+      values = mode === "common" ? data.common_size : data.change_vs_prior;
+    const value = values?.[key as AnalysisLine];
+    return value?.status === "available" && isDecimal(value.raw_value)
+      ? formatRatioPercent(value.raw_value, 2)
+      : mode === "change" && !data.prior_period
+        ? "No prior period"
+        : "Unavailable";
+  }
   function lineValue(
     key: string,
     period: number,
@@ -81,19 +101,20 @@ export function SpreadView({
         : isDecimal(metric?.raw_value ?? raw)
           ? groupDecimal(metric?.raw_value ?? raw)
           : String(metric?.raw_value ?? raw);
-    if (presentation === "common" || presentation === "change") {
-      if (analysis.status !== "ready") return "Analysis unavailable";
-      const data = analysis.analysis.periods[period],
-        values =
-          presentation === "common" ? data.common_size : data.change_vs_prior;
-      const value = values?.[key as AnalysisLine];
-      return value?.status === "available" && isDecimal(value.raw_value)
-        ? formatRatioPercent(value.raw_value, 2)
-        : presentation === "change" && !data.prior_period
-          ? "No prior period"
-          : "Unavailable";
-    }
+    if (presentation === "common" || presentation === "change")
+      return analysisRatioText(presentation, key, period);
     return metric ? metricText(metric) : `$${formatDecimal(raw, 2)}`;
+  }
+  function combinedNote(key: string, period: number) {
+    if (presentation !== "reported_common" && presentation !== "reported_change")
+      return null;
+    if (key === "k1_distribution_ratio") return null;
+    const ratio = analysisRatioText(
+      presentation === "reported_common" ? "common" : "change",
+      key,
+      period,
+    );
+    return <small className="spreadSubvalue">{ratio}</small>;
   }
   return (
     <section className="grid">
@@ -108,29 +129,66 @@ export function SpreadView({
               : "Previous accepted inputs · editing unavailable"}
           </span>
         </div>
-        <label className="spreadMode">
-          Spread presentation
-          <select
-            aria-label="Spread presentation"
-            value={presentation}
-            onChange={(event) => setPresentation(event.target.value)}
-          >
-            <option value="raw">Accepted raw inputs</option>
-            <option value="reported">Reported amounts (rounded half to even)</option>
-            <option value="common">Common-size (%)</option>
-            <option value="change">Year-over-year change</option>
-          </select>
-        </label>
+        <div className="spreadToolbar">
+          <label className="spreadMode">
+            Spread presentation
+            <select
+              aria-label="Spread presentation"
+              value={presentation}
+              onChange={(event) => setPresentation(event.target.value)}
+            >
+              <option value="raw">Accepted raw inputs</option>
+              <option value="reported">Reported amounts (rounded half to even)</option>
+              <option value="common">Common-size (%)</option>
+              <option value="change">Year-over-year change</option>
+              <option value="reported_common">Reported + common-size (%)</option>
+              <option value="reported_change">Reported + YoY change</option>
+            </select>
+          </label>
+          {input && (
+            <button
+              type="button"
+              onClick={() => {
+                const csv = buildSpreadCsv(
+                  input,
+                  assessment,
+                  analysis.status === "ready" ? analysis.analysis : null,
+                );
+                downloadCsvFile(
+                  safeCsvFilename(
+                    "spread",
+                    caseId ?? null,
+                    revision ?? null,
+                    assessment?.assumptions_as_of ?? null,
+                  ),
+                  csv,
+                );
+              }}
+            >
+              Export spread CSV
+            </button>
+          )}
+        </div>
         {presentation === "raw" && (
           <p className="fine">
             Exact accepted source inputs and server raw calculated facts. No
             digits are discarded.
           </p>
         )}
-        {(presentation === "common" || presentation === "change") && (
+        {(presentation === "common" ||
+          presentation === "change" ||
+          presentation === "reported_common" ||
+          presentation === "reported_change") && (
           <p className="fine">
             Server analysis only. Unavailable or non-comparable prior values are
             shown explicitly; no change is calculated by the browser.
+          </p>
+        )}
+        {input && assessment && (
+          <p className="fine spreadPeriodHint">
+            Selected column ({periodLabel(input.years[index], index)}) sets the
+            historical period in History &amp; Audit; current coverage always
+            uses the latest period.
           </p>
         )}
         {input ? (
@@ -167,12 +225,15 @@ export function SpreadView({
                           {lineValue(
                             key,
                             i,
-                            presentation === "reported"
+                            presentation === "reported" ||
+                              presentation === "reported_common" ||
+                              presentation === "reported_change"
                               ? (assessment?.historical_spread[i]
                                   .reported_financials[key] ?? y[key])
                               : y[key],
                           )}
                         </EditButton>
+                        {combinedNote(key, i)}
                       </td>
                     ))}
                   </tr>
@@ -196,6 +257,7 @@ export function SpreadView({
                           >
                             {lineValue(key, i, h[key].raw_value ?? "", h[key])}
                           </button>
+                          {combinedNote(key, i)}
                         </td>
                       ))}
                     </tr>
