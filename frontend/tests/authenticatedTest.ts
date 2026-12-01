@@ -1,7 +1,11 @@
 import { test as originalTest, expect, type APIRequestContext } from "@playwright/test";
 import { apiBase } from "../src/api";
-import { clearApiCredential, setApiCredential } from "../src/authentication";
-import { TEST_API_ORIGIN, TEST_API_TOKEN } from "./testCredentials";
+import { clearAccountSession, setAccountSession } from "../src/authentication";
+import { storedSessions } from "./localSupabase";
+import { TEST_API_ORIGIN } from "./testCredentials";
+
+/** Account A's session from global setup (read lazily: test files load before global setup runs). */
+const account = () => storedSessions().a;
 
 type RequestOptions = NonNullable<Parameters<APIRequestContext["fetch"]>[1]>;
 
@@ -9,7 +13,7 @@ function scopedOptions(url: string, options: RequestOptions = {}): RequestOption
   if (new URL(url).origin !== TEST_API_ORIGIN) return options;
   return {
     ...options,
-    headers: { ...options.headers, Authorization: `Bearer ${TEST_API_TOKEN}` },
+    headers: { ...options.headers, Authorization: `Bearer ${account().accessToken}` },
     maxRedirects: 0,
   };
 }
@@ -34,11 +38,12 @@ export const test = originalTest.extend<{ nodeCredential: void }>({
     await use(scopedRequest(request));
   },
   nodeCredential: [async ({}, use) => {
-    setApiCredential(TEST_API_TOKEN, apiBase);
+    const { userId, email, accessToken } = account();
+    setAccountSession({ userId, email }, apiBase, async () => accessToken);
     try {
       await use();
     } finally {
-      clearApiCredential();
+      clearAccountSession();
     }
   }, { auto: true }],
 });

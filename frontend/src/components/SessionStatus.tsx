@@ -1,4 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { actorLabel } from "../actorLabel";
+import { authenticationState, subscribeAuthentication } from "../authentication";
 import { requestActivity, subscribeRequests } from "../requestActivity";
 import {
   storageUnavailable,
@@ -32,6 +34,7 @@ export function Deadline({ startedAt }: { startedAt: number | null }) {
 
 export function SessionStatus({ actor }: { actor?: string }) {
   const activity = useSyncExternalStore(subscribeRequests, requestActivity);
+  const account = useSyncExternalStore(subscribeAuthentication, authenticationState);
   const stateless = useSyncExternalStore(
     subscribeStorageAvailability,
     storageUnavailable,
@@ -39,10 +42,10 @@ export function SessionStatus({ actor }: { actor?: string }) {
   return (
     <>
       <div className="sessionStatus" aria-label="Connection status">
-        <span className="connectionBadge">API access verified</span>
+        <span className="connectionBadge">Signed in</span>
         <span>
-          Operator identity not provided
-          {actor ? ` · selected record attributed to ${actor}` : ""}
+          {account.email ?? "Account email not provided"}
+          {actor ? ` · selected record attributed to ${actorLabel(actor)}` : ""}
         </span>
         <span>Reload clears drafts and retry tracking</span>
         <Deadline startedAt={activity.startedAt} />

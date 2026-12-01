@@ -78,7 +78,7 @@ test("a newer request replaces the pending result and disconnect cancels prepara
   await expect(page.locator(".decision strong")).toHaveText("CALCULATING");
   await disconnect(page);
   await page.clock.runFor(6000);
-  await expect(page.getByLabel("API token", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Email", { exact: true })).toBeVisible();
   await expect(page.locator(".decision")).toHaveCount(0);
   await expect(progress).toHaveCount(0);
 });

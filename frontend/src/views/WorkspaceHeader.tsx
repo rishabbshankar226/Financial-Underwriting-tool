@@ -105,7 +105,7 @@ export function MoreMenu({
           {onDisconnect && (
             <div className="menuGroup">
               <button type="button" onClick={() => { close(); onDisconnect(); }}>
-                Disconnect workspace
+                Sign out
               </button>
             </div>
           )}

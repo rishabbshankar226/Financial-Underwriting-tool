@@ -42,7 +42,9 @@ export type CaseEvent = {
 };
 export type Recording = {
   python_version: string;
-  sqlite_version: string;
+  /** Exactly one storage engine: archived SQLite records carry sqlite_version, Postgres ones database_version. */
+  sqlite_version?: string;
+  database_version?: string;
   packages: Record<string, string>;
   dependency_baseline_sha256: string;
   source_revision: string | null;
@@ -471,7 +473,8 @@ export function guardRecording(value: unknown): Recording {
     packages = object(r.packages, "installed packages");
   requireCase(
     text(r.python_version) &&
-      text(r.sqlite_version) &&
+      ("sqlite_version" in r) !== ("database_version" in r) &&
+      text(r.sqlite_version ?? r.database_version) &&
       hash(r.dependency_baseline_sha256),
     "recording versions",
   );

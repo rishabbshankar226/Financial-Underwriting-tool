@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { actorLabel } from "./actorLabel";
 import { PagedJson } from "./components/PagedJson";
 import { queryWorkspace } from "./workspaceDom";
 import { currentFactKeys, type Trace } from "./contracts";
@@ -422,11 +423,7 @@ function Original({
         </button>
       </div>
       <p>
-        Recorded actor: {record.actor} ·{" "}
-        {record.actor === "prototype-demo-unverified"
-          ? "archived demonstration identity"
-          : "configured credential identity"}{" "}
-        · source status {record.recording.source_status}
+        Recorded by {actorLabel(record.actor)} · source status {record.recording.source_status}
         {record.recording.source_revision
           ? ` · ${record.recording.source_revision}`
           : " · exact build revision not supplied"}

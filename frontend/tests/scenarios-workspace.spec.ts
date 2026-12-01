@@ -1,5 +1,5 @@
 import { readWorkspaceMemory } from "./workspaceMemory";
-import { connectWorkspace, disconnect, moreAction, openCaseBrowser, openView, TEST_OPERATOR_ID } from "./testCredentials";
+import { connectWorkspace, disconnect, moreAction, openCaseBrowser, openView, SELF_ACTOR } from "./testCredentials";
 import { test, expect } from "./authenticatedTest";
 import type { Page, APIRequestContext, Response } from "@playwright/test";
 import { readFileSync } from "node:fs";
@@ -65,7 +65,7 @@ test("preview and one retained batch preserve the original assessment and reopen
     await page.getByRole("button", { name: "Save reviewed comparison", exact: true }).click();
     const record = await retainedOriginal(page, request, original.case_id, await saved);
     await expect(page.locator(".comparisonContext")).toContainText(record.comparison_id);
-    await expect(page.locator(".originalComparison")).toContainText(`Recorded actor: ${TEST_OPERATOR_ID}`);
+    await expect(page.locator(".originalComparison")).toContainText(`Recorded by ${SELF_ACTOR}`);
     await expect(page.getByRole("button", { name: "Save reviewed comparison", exact: true })).toBeDisabled();
     const latest = await (await request.get(`http://127.0.0.1:8000/cases/${original.case_id}`)).json();
     expect(latest).toEqual(original);

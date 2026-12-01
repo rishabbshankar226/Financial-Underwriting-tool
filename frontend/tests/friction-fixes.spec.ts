@@ -1,13 +1,12 @@
 import { test, expect } from "./authenticatedTest";
-import { TEST_API_TOKEN, startScreenTitle } from "./testCredentials";
+import { signIn, startScreenTitle } from "./testCredentials";
 import type { Page } from "@playwright/test";
 
 // Regression tests for the friction pass (docs/ux/FRICTION_PASS_2026-10.md). Each test names its finding.
 
 async function connect(page: Page): Promise<void> {
   await page.goto("/");
-  await page.getByLabel("API token", { exact: true }).fill(TEST_API_TOKEN);
-  await page.getByRole("button", { name: "Connect workspace", exact: true }).click();
+  await signIn(page);
   await expect(page.getByRole("heading", { level: 1, name: startScreenTitle })).toBeVisible();
 }
 
