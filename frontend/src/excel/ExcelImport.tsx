@@ -49,9 +49,13 @@ function ReadingStatus({ onCancel }: { onCancel: () => void }) {
     </div>
   );
 }
+export type ExcelDraft = { filename: string; review: WorkbookReview };
+
 export function ExcelImport({
   busy,
   blocked,
+  draft,
+  onDraftChange,
   serverErrors,
   serverMessage,
   onEvaluate,
@@ -59,6 +63,8 @@ export function ExcelImport({
 }: {
   busy: boolean;
   blocked: string;
+  draft?: ExcelDraft | null;
+  onDraftChange?: (next: ExcelDraft | null) => void;
   serverErrors: FieldError[];
   serverMessage: string;
   onEvaluate: (draft: Draft) => Promise<Accepted | undefined>;
@@ -70,12 +76,23 @@ export function ExcelImport({
   const job = useRef<AbortController | null>(null),
     serial = useRef(0),
     attempted = useRef(false);
-  const [review, setReview] = useState<WorkbookReview | null>(null),
-    [filename, setFilename] = useState("");
+  const [review, setReview] = useState<WorkbookReview | null>(() => draft?.review ?? null),
+    [filename, setFilename] = useState(() => draft?.filename ?? "");
   const [parsing, setParsing] = useState(false),
     [failure, setFailure] = useState("");
   const [rejections, setRejections] = useState<FieldError[]>([]);
-  const [seen, setSeen] = useState<Set<string>>(() => new Set());
+  const [seen, setSeen] = useState<Set<string>>(() =>
+    draft?.review ? new Set(validateReview(draft.review).issues.map((i) => i.pointer)) : new Set(),
+  );
+  const [openSheets, setOpenSheets] = useState<Set<string>>(() => new Set(["Borrower"]));
+  const syncDraft = useRef(false);
+  const onDraftChangeRef = useRef(onDraftChange);
+  onDraftChangeRef.current = onDraftChange;
+  useEffect(() => {
+    if (!syncDraft.current) return;
+    syncDraft.current = false;
+    onDraftChangeRef.current?.(review ? { filename, review } : null);
+  }, [review, filename]);
   useEffect(
     () => () => {
       serial.current++;
@@ -114,6 +131,7 @@ export function ExcelImport({
     }),
   ];
   function change(field: ReviewField, value: string) {
+    syncDraft.current = true;
     setReview((current) =>
       current
         ? {
@@ -140,9 +158,11 @@ export function ExcelImport({
     if (!file || busy) return;
     const current = ++serial.current;
     job.current?.abort();
+    syncDraft.current = true;
     setReview(null);
     setRejections([]);
     setSeen(new Set());
+    setOpenSheets(new Set(["Borrower"]));
     attempted.current = false;
     setFilename(file.name);
     setFailure("");
@@ -164,9 +184,12 @@ export function ExcelImport({
     try {
       const parsed = await readWorkbookFile(file, controller.signal);
       if (current === serial.current && !controller.signal.aborted) {
-        setSeen(
-          new Set(validateReview(parsed).issues.map((issue) => issue.pointer)),
-        );
+        const parsedIssues = validateReview(parsed).issues;
+        setSeen(new Set(parsedIssues.map((issue) => issue.pointer)));
+        const nextOpen = new Set(["Borrower"]);
+        for (const issue of parsedIssues) if (issue.sheet) nextOpen.add(issue.sheet);
+        setOpenSheets(nextOpen);
+        syncDraft.current = true;
         setReview(parsed);
       }
     } catch (reason) {
@@ -190,7 +213,14 @@ export function ExcelImport({
           <p className="eyebrow">Commercial assessment</p>
           <h1>Import Excel workbook</h1>
         </div>
-        <button type="button" disabled={busy} onClick={onClose}>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => {
+            onDraftChange?.(null);
+            onClose();
+          }}
+        >
           Cancel Excel import
         </button>
       </div>
@@ -275,6 +305,7 @@ export function ExcelImport({
             attempted.current = true;
             setRejections([]);
             setFailure("");
+            onDraftChange?.(null);
             void onEvaluate({
               mode: "dated",
               payload: validation.input,
@@ -294,6 +325,8 @@ export function ExcelImport({
           </h2>
           <p className="excelFilename">
             {filename} · USD dollars · fixed-rate, fully amortizing monthly loan
+            {validation.input &&
+              ` · ${validation.input.years.length} fiscal period${validation.input.years.length === 1 ? "" : "s"} · ${validation.input.guarantors.length} guarantor${validation.input.guarantors.length === 1 ? "" : "s"} · ${issues.length} ${issues.length === 1 ? "issue" : "issues"}`}
           </p>
           <p>
             Correct inputs here or select a replacement workbook. An entirely
@@ -330,7 +363,16 @@ export function ExcelImport({
             <details
               className="excelSheet"
               key={sheet.name}
-              open={sheet.name === "Borrower"}
+              open={openSheets.has(sheet.name) || issues.some((issue) => issue.sheet === sheet.name)}
+              onToggle={(event) => {
+                const isOpen = event.currentTarget.open;
+                setOpenSheets((current) => {
+                  const next = new Set(current);
+                  if (isOpen) next.add(sheet.name);
+                  else next.delete(sheet.name);
+                  return next;
+                });
+              }}
             >
               <summary>{sheet.name}</summary>
               <div className="formGrid">

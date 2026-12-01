@@ -1,3 +1,4 @@
+import { useId, useState } from "react";
 import type { CommercialAnalysis, DebtCapacity, FactorStatus } from "../analysisContracts";
 import type { Assessment, Factor, Metric } from "../contracts";
 import { formatMultiple } from "../decimal";
@@ -91,8 +92,10 @@ const tileDefinitions: Record<string, string> = {
 };
 
 /** Coverage and cash-flow figures for the latest period, each with its policy line, status and cushion. */
-export function KpiTiles({ assessment }: { assessment: Assessment }) {
+export function KpiTiles({ assessment, ready = true }: { assessment: Assessment; ready?: boolean }) {
   const { state } = useAnalysis();
+  const [openDef, setOpenDef] = useState<string | null>(null);
+  const baseId = useId();
   const analysis = state.status === "ready" ? state.analysis : null;
   const pending = state.status === "error" ? "Cushion unavailable" : "Cushion pending";
   const facts = assessment.current_facts,
@@ -148,18 +151,41 @@ export function KpiTiles({ assessment }: { assessment: Assessment }) {
     },
   ];
   return (
-    <section className="kpiTiles" aria-label="Assessment overview">
-      {tiles.map((tile) => (
-        <div className="kpiTile" data-state={tile.state} key={tile.label}>
-          <span className="kpiLabel" title={tileDefinitions[tile.label]}>{tile.label}</span>
-          <strong>{tile.value}</strong>
-          {tile.status && <span className="kpiStatus">{tile.status}</span>}
-          {tile.lines.map((line) => (
-            <small key={line}>{line}</small>
-          ))}
-          <small className="kpiCushion">{tile.cushion}</small>
-        </div>
-      ))}
+    <section
+      className="kpiTiles"
+      data-stale={!ready ? "true" : undefined}
+      aria-label="Assessment overview"
+    >
+      {tiles.map((tile, idx) => {
+        const defId = `${baseId}-def-${idx}`;
+        const expanded = openDef === tile.label;
+        return (
+          <div className="kpiTile" data-state={tile.state} key={tile.label}>
+            <span className="kpiLabel" title={tileDefinitions[tile.label]}>{tile.label}</span>
+            <button
+              type="button"
+              className="infoChip kpiInfoButton"
+              aria-expanded={expanded}
+              aria-controls={expanded ? defId : undefined}
+              aria-label={`Define ${tile.label}`}
+              onClick={() => setOpenDef((current) => (current === tile.label ? null : tile.label))}
+            >
+              ?
+            </button>
+            <strong>{tile.value}</strong>
+            {tile.status && <span className="kpiStatus">{tile.status}</span>}
+            {tile.lines.map((line) => (
+              <small key={line}>{line}</small>
+            ))}
+            <small className="kpiCushion">{tile.cushion}</small>
+            {expanded && (
+              <p id={defId} className="inlineDefinition kpiDefinition">
+                {tileDefinitions[tile.label]}
+              </p>
+            )}
+          </div>
+        );
+      })}
     </section>
   );
 }

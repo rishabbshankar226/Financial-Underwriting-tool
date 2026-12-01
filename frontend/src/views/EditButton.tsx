@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
-import type { EditableField } from "../workspace";
+import type { EditableField, EditEvent } from "../workspace";
 
-export type OpenEditor = (field: EditableField, opener: HTMLElement) => void;
+export type OpenEditor = (field: EditableField, opener: HTMLElement, proposal?: EditEvent) => void;
 
 /** A supplied input; activating it opens that field's editor and returns focus here afterwards. */
 export function EditButton({

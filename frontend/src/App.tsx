@@ -41,8 +41,9 @@ import type { Mode } from "./contracts";
 import { AnalysisPanels, ModelScope } from "./views/AnalysisPanels";
 import { RejectedInputFields } from "./RejectedInputFields";
 import { applyEdit, type Draft } from "./workspace";
-import { ExcelImport } from "./excel/ExcelImport";
+import { ExcelImport, type ExcelDraft } from "./excel/ExcelImport";
 import { AssessmentPreparation } from "./views/AssessmentPreparation";
+import { cloneForm, type FormValue } from "./components/GuidedForm";
 
 /** Composition root: owns the workspace hooks, view and dialog state, and wires views to them. */
 export default function App({ onDisconnect }: { onDisconnect?: () => void }) {
@@ -55,7 +56,14 @@ export default function App({ onDisconnect }: { onDisconnect?: () => void }) {
   );
   const [composer, setComposer] = useState(false),
     [composerMode, setComposerMode] = useState<Mode>("dated");
+  const [composerDrafts, setComposerDrafts] = useState<{
+    dated: FormValue | null;
+    legacy: FormValue | null;
+  }>({ dated: null, legacy: null });
   const [excel, setExcel] = useState(false);
+  const [excelDraft, setExcelDraft] = useState<ExcelDraft | null>(null);
+  const [consumerDraft, setConsumerDraft] = useState<FormValue | null>(null);
+  const [sbaDraft, setSbaDraft] = useState<FormValue | null>(null);
   const excelNavigation = useRef<HTMLButtonElement>(null);
   const [selectedPeriod, setSelectedPeriod] = useState(1);
   const [saving, setSaving] = useState(false),
@@ -169,6 +177,12 @@ export default function App({ onDisconnect }: { onDisconnect?: () => void }) {
             onEditDraft={
               domain === "commercial" && !composer && !excel && !idle && accepted
                 ? () => {
+                    setComposerDrafts((prev) => ({
+                      ...prev,
+                      [accepted.mode]: cloneForm(
+                        accepted.input as unknown as FormValue,
+                      ),
+                    }));
                     setComposerMode(accepted.mode);
                     setComposer(true);
                   }
@@ -267,9 +281,12 @@ export default function App({ onDisconnect }: { onDisconnect?: () => void }) {
           <AssessmentPreparation key={workspace.preparation.id} received={workspace.preparation.received} />
         )}
         {domain === "consumer" ? (
-          <ConsumerWorkflow />
+          <ConsumerWorkflow
+            draft={consumerDraft}
+            onDraftChange={setConsumerDraft}
+          />
         ) : domain === "sba" ? (
-          <SbaWorkflow />
+          <SbaWorkflow draft={sbaDraft} onDraftChange={setSbaDraft} />
         ) : excel ? (
           <ExcelImport
             busy={state.status === "evaluating"}
@@ -281,6 +298,8 @@ export default function App({ onDisconnect }: { onDisconnect?: () => void }) {
                 ? "Resolve the saved-write recovery banner before evaluating an imported case."
                 : ""
             }
+            draft={excelDraft}
+            onDraftChange={setExcelDraft}
             serverErrors={workspace.fieldErrors}
             serverMessage={state.status === "unavailable" ? state.error : ""}
             onClose={() => {
@@ -292,7 +311,6 @@ export default function App({ onDisconnect }: { onDisconnect?: () => void }) {
               const result = await workspace.submitImport(draft);
               if (result && generation === intakeGeneration.current) {
                 setExcel(false);
-                setTab("spread");
               }
               return result;
             }}
@@ -304,16 +322,26 @@ export default function App({ onDisconnect }: { onDisconnect?: () => void }) {
             initial={
               accepted?.mode === composerMode ? accepted.input : undefined
             }
+            draft={composerDrafts[composerMode]}
+            onDraftChange={(next) =>
+              setComposerDrafts((prev) => ({ ...prev, [composerMode]: next }))
+            }
             serverErrors={workspace.fieldErrors}
             serverMessage={state.status === "unavailable" ? state.error : ""}
             busy={state.status === "evaluating"}
             onClose={() => setComposer(false)}
             onEvaluate={async (draft) => {
               const generation = intakeGeneration.current;
+              const submittedMode = draft.mode;
               const result = await submit(draft);
+              if (result) {
+                setComposerDrafts((prev) => ({
+                  ...prev,
+                  [submittedMode]: null,
+                }));
+              }
               if (result && generation === intakeGeneration.current) {
                 setComposer(false);
-                setTab("spread");
               }
               return result;
             }}
@@ -401,7 +429,7 @@ export default function App({ onDisconnect }: { onDisconnect?: () => void }) {
               onOpen={openSaved}
             />
             <DecisionBar view={view} />
-            {assessment && <KpiTiles assessment={assessment} />}
+            {assessment && <KpiTiles assessment={assessment} ready={ready} />}
             {assessment && <ContextStrip assessment={assessment} />}
             {/* The saved revision's record follows the answer and its figures, not ahead of them. */}
             {state.saved && (
@@ -430,13 +458,19 @@ export default function App({ onDisconnect }: { onDisconnect?: () => void }) {
                   assessment={assessment}
                   decision={decision}
                   index={index}
+                  caseId={state.saved?.view.snapshot.case_id ?? null}
+                  revision={state.saved?.view.snapshot.revision ?? null}
                   onSelectPeriod={setSelectedPeriod}
                   onEdit={edits.open}
                 />
               )}
               {tab === "overview" && (
                 <>
-                  <OverviewView view={view} />
+                  <OverviewView
+                    view={view}
+                    canEdit={workspace.canEdit}
+                    onEdit={edits.open}
+                  />
                   <AnalysisPanels kind="breakevens" />
                 </>
               )}
@@ -474,7 +508,7 @@ export default function App({ onDisconnect }: { onDisconnect?: () => void }) {
                   />
                 </>
               )}
-              {tab === "memo" && <MemoView decision={decision} />}
+              {tab === "memo" && <MemoView decision={decision} view={view} />}
               {tab === "audit" && (
                 <div className="historyAudit">
                   <HistoryView
@@ -536,6 +570,7 @@ export default function App({ onDisconnect }: { onDisconnect?: () => void }) {
         {saving && accepted?.mode === "dated" && (
           <SaveCaseDialog
             input={accepted.input}
+            history={state.history}
             restoreFocus={opener.current}
             onSave={workspace.save}
             onCancel={() => setSaving(false)}

@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { rationale } from "./caseContracts";
 import type { DatedRequest } from "./contracts";
+import { describeFieldPath, unitOfPath } from "./fieldCatalog";
+import { exactValueText } from "./format";
+import type { EditEvent } from "./workspace";
 import { activeWorkspaceElement, queryWorkspace } from "./workspaceDom";
 
 export function restoreDialogFocus(element: HTMLElement | null) {
@@ -64,17 +67,28 @@ function Modal({
 }
 export function SaveCaseDialog({
   input,
+  history = [],
   onSave,
   onCancel,
   restoreFocus,
 }: {
   input: DatedRequest;
+  history?: EditEvent[];
   onSave: (reason: string) => void;
   onCancel: () => void;
   restoreFocus: HTMLElement | null;
 }) {
   const [reason, setReason] = useState(""),
     [error, setError] = useState("");
+  const editSummary =
+    history.length > 0
+      ? `Session edits folded into save: ${history
+          .map(
+            (e) =>
+              `${describeFieldPath(e.path)} (${exactValueText(e.prior, unitOfPath(e.path))} → ${exactValueText(e.next, unitOfPath(e.path))})`,
+          )
+          .join("; ")}`
+      : "";
   return (
     <Modal
       title="Save case"
@@ -102,6 +116,28 @@ export function SaveCaseDialog({
         <p>
           {input.borrower_name} · as of {input.assessment_as_of}
         </p>
+        {history.length > 0 && (
+          <div className="saveDraftSummary">
+            <small>
+              {history.length} unsaved session{" "}
+              {history.length === 1 ? "edit" : "edits"} will be folded into
+              revision 1.
+            </small>
+            <button
+              type="button"
+              className="linkButton"
+              onClick={() =>
+                setReason((current) => {
+                  const base = current.trim();
+                  const combined = base ? `${base}\n${editSummary}` : editSummary;
+                  return combined.slice(0, 2000);
+                })
+              }
+            >
+              Insert edit summary into rationale
+            </button>
+          </div>
+        )}
         <label>
           Save rationale
           <textarea

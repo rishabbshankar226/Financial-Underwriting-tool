@@ -96,7 +96,11 @@ export function Review({
               <div>
                 <dt>Recording</dt>
                 <dd>
-                  Actor: prototype demo, unverified ·{" "}
+                  Actor: {s.event.actor} (
+                  {s.event.actor === "prototype-demo-unverified"
+                    ? "prototype demo, unverified"
+                    : "configured credential identity"}
+                  ) ·{" "}
                   {s.recording.source_status === "build_reported"
                     ? "build revision reported, unverified"
                     : "development build, unverified"}

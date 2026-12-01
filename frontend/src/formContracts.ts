@@ -1,6 +1,7 @@
 import {
   compareDecimal,
   parseAnalystAmount,
+  parsePercentInput,
   parseWholeNumber,
 } from "./decimal";
 
@@ -84,7 +85,9 @@ export function parseField(
   const parsed =
     spec.kind === "integer"
       ? parseWholeNumber(raw)
-      : parseAnalystAmount(raw, { currency: spec.kind === "money" });
+      : spec.kind === "rate" && raw.includes("%")
+        ? parsePercentInput(raw, { allowNegative: false })
+        : parseAnalystAmount(raw, { currency: spec.kind === "money" });
   if (!parsed.ok) throw new Error(parsed.message);
   if (
     (spec.min !== undefined && compareDecimal(parsed.value, spec.min) < 0) ||

@@ -28,8 +28,9 @@ const WAIT_HEADROOM_MS = 2500;
 const CEILINGS: Record<Host, Partial<Record<TaskId, Ceiling>>> = {
   standalone: {
     T1: { steps: 2, inputs: 1, controls: 2, wait: 5707 },
-    T2: { steps: 0, inputs: 0, controls: 10, wait: 0 },
-    T3: { steps: 6, inputs: 2, controls: 10, wait: 184 },
+    // UX-1 brings the 7 workspace tabs + Overview above the fold (1440x900), and UX-3 adds 7 definition toggles.
+    T2: { steps: 0, inputs: 0, controls: 26, wait: 0 },
+    T3: { steps: 6, inputs: 2, controls: 26, wait: 184 },
     T4: { steps: 3, inputs: 1, controls: 12, wait: 5411 },
     T5: { steps: 3, inputs: 0, controls: 12, wait: 89 },
     T6: { steps: 4, inputs: 2, controls: 12, wait: 112 },

@@ -15,6 +15,7 @@ import {
   ValidationSummary,
   cloneForm,
   focusPointer,
+  formValue,
   useGuidedForm,
   type FieldSpec,
   type FormValue,
@@ -56,6 +57,8 @@ const spec = (
 export function CommercialComposer({
   mode,
   initial,
+  draft,
+  onDraftChange,
   serverErrors,
   serverMessage,
   busy,
@@ -64,6 +67,8 @@ export function CommercialComposer({
 }: {
   mode: Mode;
   initial?: Input;
+  draft?: FormValue | null;
+  onDraftChange?: (next: FormValue | null) => void;
   serverErrors: FieldError[];
   serverMessage: string;
   busy: boolean;
@@ -71,7 +76,12 @@ export function CommercialComposer({
   onClose: () => void;
 }) {
   const form = useGuidedForm(
-    initial ? cloneForm(initial as unknown as FormValue) : emptyInput(mode),
+    draft
+      ? cloneForm(draft)
+      : initial
+        ? cloneForm(initial as unknown as FormValue)
+        : emptyInput(mode),
+    (next) => onDraftChange?.(next),
   );
   const [preset, setPreset] = useState("");
   const years = form.values.years as FormValue[],
@@ -226,42 +236,70 @@ export function CommercialComposer({
               : "Build an undated decision"}
           </h1>
           <p>
-            Enter source facts. The server calculates every financial result and
-            policy verdict.
+            {mode === "dated"
+              ? "Full multi-year spread, debt capacity, and saveable case. Enter source facts; the server calculates every financial result and policy verdict."
+              : "Quick undated check without saved case history. Enter source facts; the server calculates every financial result and policy verdict."}
           </p>
         </div>
         <button type="button" onClick={onClose}>
           Return to workspace
         </button>
       </div>
-      <label className="sampleSelector">
-        Load sample case
-        <select
-          aria-label="Load sample case"
-          value={preset}
-          onChange={(event) => {
-            const selected = event.target.value;
-            setPreset(selected);
-            if (selected)
-              form.replace(
-                (mode === "dated"
-                  ? datedSample
-                  : legacySample) as unknown as FormValue,
-              );
+      <div className="composerToolbar">
+        <label className="sampleSelector">
+          Load sample case
+          <select
+            aria-label="Load sample case"
+            value={preset}
+            onChange={(event) => {
+              const selected = event.target.value;
+              setPreset(selected);
+              if (selected)
+                form.replace(
+                  (mode === "dated"
+                    ? datedSample
+                    : legacySample) as unknown as FormValue,
+                );
+            }}
+          >
+            <option value="">Choose a synthetic preset</option>
+            <option value={mode === "dated" ? "dated" : "legacy"}>
+              {mode === "dated"
+                ? "Alpine · Dated v2 · exact decimal strings"
+                : "Alpine · Undated commercial decision"}
+            </option>
+          </select>
+        </label>
+        <button
+          type="button"
+          onClick={() => {
+            setPreset("");
+            form.replace(emptyInput(mode));
+            onDraftChange?.(null);
           }}
         >
-          <option value="">Choose a synthetic preset</option>
-          <option value={mode === "dated" ? "dated" : "legacy"}>
-            {mode === "dated"
-              ? "Alpine · Dated v2 · exact decimal strings"
-              : "Alpine · Undated commercial decision"}
-          </option>
-        </select>
-      </label>
+          Reset form
+        </button>
+      </div>
       <form
         ref={form.root}
         className="guidedForm"
         noValidate
+        onKeyDown={(event) => {
+          // F-9: pressing Enter in an empty composer advances to the next empty input instead of flashing
+          // a whole-form error banner; clicking the Evaluate button still checks every field.
+          if (
+            event.key === "Enter" &&
+            event.target instanceof HTMLInputElement &&
+            specs.every((item) => !String(formValue(form.values, item.pointer) ?? "").trim())
+          ) {
+            event.preventDefault();
+            const current = event.target.dataset.pointer;
+            const idx = specs.findIndex((item) => item.pointer === current);
+            const next = specs[idx + 1] ?? specs[0];
+            if (next) focusPointer(next.pointer, form.root.current);
+          }
+        }}
         onSubmit={(event) => {
           event.preventDefault();
           if (busy) return;
@@ -349,6 +387,27 @@ export function CommercialComposer({
         <details open>
           <summary>Working capital and cash taxes</summary>
           {fields(capital)}
+          {mode === "dated" && years.length > 0 && (
+            <button
+              type="button"
+              className="syncDatesButton"
+              onClick={() => {
+                const last = years[years.length - 1];
+                const start = String(last?.period_start ?? "");
+                const end = String(last?.period_end ?? "");
+                form.setValues((previous) => ({
+                  ...previous,
+                  working_capital: {
+                    ...(previous.working_capital as FormValue),
+                    period_start: start,
+                    period_end: end,
+                  },
+                }));
+              }}
+            >
+              Sync working capital dates from latest period
+            </button>
+          )}
         </details>
         <details>
           <summary>Guarantors ({guarantors.length})</summary>

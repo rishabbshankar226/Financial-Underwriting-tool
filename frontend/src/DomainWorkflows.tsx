@@ -10,6 +10,7 @@ import {
 import {
   FormField,
   ValidationSummary,
+  cloneForm,
   formValue,
   setFormValue,
   useGuidedForm,
@@ -221,8 +222,14 @@ function SelectField({
   );
 }
 
-export function ConsumerWorkflow() {
-  const form = useGuidedForm({
+export function ConsumerWorkflow({
+  draft,
+  onDraftChange,
+}: {
+  draft?: FormValue | null;
+  onDraftChange?: (next: FormValue | null) => void;
+}) {
+  const emptyConsumer: FormValue = {
     ...consumerSample,
     applicant_name: "",
     geography: "",
@@ -232,7 +239,11 @@ export function ConsumerWorkflow() {
     other_monthly_debt: "",
     synthetic_credit_score: "",
     atr_documentation: { income: false, assets: false, debts: false },
-  });
+  };
+  const form = useGuidedForm(
+    draft ? cloneForm(draft) : emptyConsumer,
+    (next) => onDraftChange?.(next),
+  );
   const request = useDomainRequest<ConsumerDecision>(
     form,
     guardConsumerDecision,
@@ -246,20 +257,24 @@ export function ConsumerWorkflow() {
     field("/geography", "Consumer geography", "text", { placeholder: "60601" }),
     field("/gross_monthly_income", "Gross monthly income", "money", {
       min: "0",
+      placeholder: "8000",
     }),
     field(
       "/proposed_housing_pi",
       "Monthly housing principal and interest",
       "money",
-      { min: "0" },
+      { min: "0", placeholder: "1800" },
     ),
     field(
       "/proposed_housing_tax_ins",
       "Monthly housing tax and insurance",
       "money",
-      { min: "0" },
+      { min: "0", placeholder: "400" },
     ),
-    field("/other_monthly_debt", "Other monthly debt", "money", { min: "0" }),
+    field("/other_monthly_debt", "Other monthly debt", "money", {
+      min: "0",
+      placeholder: "500",
+    }),
     field("/synthetic_credit_score", "Synthetic credit score", "integer", {
       min: "300",
       max: "850",
@@ -472,8 +487,14 @@ const requirementLabels: Record<string, string> = {
     "Alternative size standards and program eligibility",
   approved_lender_credit_policy: "Approved lender credit policy",
 };
-export function SbaWorkflow() {
-  const form = useGuidedForm({
+export function SbaWorkflow({
+  draft,
+  onDraftChange,
+}: {
+  draft?: FormValue | null;
+  onDraftChange?: (next: FormValue | null) => void;
+}) {
+  const emptySba: FormValue = {
     ...receiptsSample,
     borrower_name: "",
     naics: "",
@@ -487,7 +508,11 @@ export function SbaWorkflow() {
       affiliates: "included",
       source_reference: "",
     },
-  });
+  };
+  const form = useGuidedForm(
+    draft ? cloneForm(draft) : emptySba,
+    (next) => onDraftChange?.(next),
+  );
   const request = useDomainRequest<SbaResult>(form, guardSbaResult),
     [preset, setPreset] = useState("");
   const employees = String(

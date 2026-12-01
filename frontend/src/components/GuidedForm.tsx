@@ -42,11 +42,26 @@ export function focusPointer(pointer: string, root?: HTMLElement | null): void {
   control.scrollIntoView({ block: "center", behavior: "instant" });
 }
 
-export function useGuidedForm(initial: FormValue) {
-  const [values, setValues] = useState(initial);
+export function useGuidedForm(
+  initial: FormValue,
+  onValuesChange?: (next: FormValue) => void,
+) {
+  const [values, setValuesState] = useState(initial);
   const [errors, setErrors] = useState<FieldError[]>([]);
   const [focus, setFocus] = useState(0);
   const root = useRef<HTMLFormElement>(null);
+  const onChangeRef = useRef(onValuesChange);
+  onChangeRef.current = onValuesChange;
+  const shouldSync = useRef(false);
+  useEffect(() => {
+    if (!shouldSync.current) return;
+    shouldSync.current = false;
+    onChangeRef.current?.(values);
+  }, [values]);
+  function updateValues(updater: FormValue | ((previous: FormValue) => FormValue)) {
+    shouldSync.current = true;
+    setValuesState(updater);
+  }
   // Fields typed in since the last reset. Leaving a field nobody typed in (focus moved there for the user, or a
   // pass of Tab) shows no error; evaluation still checks every field.
   const typed = useRef(new Set<string>());
@@ -54,13 +69,13 @@ export function useGuidedForm(initial: FormValue) {
     if (focus && errors.length) focusPointer(errors[0].pointer, root.current);
   }, [focus]);
   function replace(next: FormValue) {
-    setValues(cloneForm(next));
+    updateValues(cloneForm(next));
     setErrors([]);
     typed.current.clear();
   }
   function change(spec: FieldSpec, next: unknown) {
     typed.current.add(spec.pointer);
-    setValues((previous) => setFormValue(previous, spec.pointer, next));
+    updateValues((previous) => setFormValue(previous, spec.pointer, next));
     try {
       parseField(spec, next);
       setErrors((previous) =>
@@ -121,7 +136,7 @@ export function useGuidedForm(initial: FormValue) {
   }
   return {
     values,
-    setValues,
+    setValues: updateValues,
     errors,
     root,
     replace,
