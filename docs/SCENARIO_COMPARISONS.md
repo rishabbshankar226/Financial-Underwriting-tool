@@ -122,7 +122,7 @@ local origins can read `ETag`, `Location`, `Idempotency-Replayed` and `Retry-Aft
 
 Listing order is `(recorded_at DESC, comparison_id DESC)`. Summaries include
 baseline identity, scenario count/keys/names, policy version, fingerprint and
-stored version labels. They exclude full financial/trace blobs; SQLite extracts
+stored version labels. They exclude full financial/trace blobs; Postgres extracts
 the summary fields before returning them to Python. Pass `next_cursor` as
 `after` for the next page. Cursors are versioned, case-scoped and limited to 512
 characters. Newer insertions do not shift older pages, but multiple page requests
@@ -162,73 +162,36 @@ financial arithmetic. Missing receipts, unknown storage serialization and
 inconsistent content fail without repair. Hashes and immutability guards detect
 inconsistency; they do not authenticate offline edits or people.
 
-## Schema compatibility and explicit copy upgrade
+## Storage and archived stores
 
-New stores initialized through the case interface use schema v2. Exact v1 stores
-retain original case records, receipts and backup/restore. New decimal v2 cases
-can be created in either supported SQL schema. Archived numeric v1 financial
+Comparisons are stored in the same Postgres schema as cases and belong to the
+same account; another account's comparisons are indistinguishable from missing
+ones. Case serialization remains `case-json-v1`. Archived numeric v1 financial
 records are read-only, their replay is unavailable, and they cannot be new
 preview baselines. Supported committed retries preserve their original receipts.
-Opening them never upgrades them. V1 comparison lists are empty; missing
-comparison reads return 404, and new retention returns
-`409 storage_upgrade_required`.
 
-Schema v2 preserves v1 case DDL/history and adds two STRICT comparison tables,
-a listing index, immutability guards and reciprocal global-operation-key
-guards. Case serialization remains `case-json-v1`. Schema version, exact DDL and
-metadata identity must agree. The older v1 application refuses v2.
-
-From `backend`, with the pinned Python 3.12 environment active:
-
-```bash
-python -m tools.case_store verify --source /absolute/path/source-v1.sqlite3
-python -m tools.case_store upgrade --source /absolute/path/source-v1.sqlite3 \
-  --destination /absolute/path/fresh-v2.sqlite3
-python -m tools.case_store verify --source /absolute/path/fresh-v2.sqlite3
-```
-
-Upgrade accepts an exact valid v1 source and exclusively creates a fresh
-destination with mode 0600. It uses SQLite backup for a committed snapshot,
-verifies the copy, then adds v2 DDL and changes only its schema identity/version
-in one transaction. The schema-metadata update guard is removed and restored
-only inside that transaction on the copy; all history/delete guards stay active.
-Original case rows and receipt bytes must remain equal before commit. Independent
-post-commit verification precedes success output.
-
-A failed copy/migration/verification removes only the newly created destination.
-Existing files, directories and leaf symlinks are refused. Unknown/corrupt
-sources are refused. A v2 source returns `upgrade_not_applicable`; use ordinary
-backup for a v2 copy. Copy upgrade has a 30-second overall backup deadline checked
-on every progress callback, including successful restarts, and the existing
-two-second lock timeout. Repeated commands never overwrite their destination.
-
-For a deliberate application cutover, stop every writer first, verify/back up
-the source, create and verify a fresh upgraded file, back it up, then select it
-through `SPREADLINE_CASE_DB` and restart. The command does not stop other writers
-or automatically replace the active file. Source writes after copying do not
-move into the selected target. Preserve the v1 source for recovery before new v2
-writes. After new v2 writes, returning to that earlier source would omit them;
-retain the v2 data/backup and review recovery. There is no automatic downgrade.
+Stores from the earlier SQLite build (schema v1 without comparisons, or v2 with
+them) are brought in with
+[`tools.case_store import-sqlite`](CASE_STORAGE.md#verify-back-up-and-import),
+which copies comparison records and their operation receipts byte for byte.
 
 ## Errors and verification
 
 | Status | Meaning |
 |---|---|
-| 401 | Missing, invalid or duplicate Bearer credential, before storage processing |
+| 401 | Missing, invalid, expired or duplicate account session, before storage processing |
 | 400 | Malformed locator/operation UUID, repeated header, invalid cursor/page size |
-| 404 | Missing selected case/revision/comparison or a comparison under the wrong case |
-| 409 | Baseline support/replay/run guard, `preview_changed`, `operation_conflict`, `storage_upgrade_required` |
+| 404 | Missing selected case/revision/comparison, one owned by another account, or a comparison under the wrong case |
+| 409 | Baseline support/replay/run guard, `preview_changed`, `operation_conflict` |
 | 413 | Actual request stream exceeds 1,000,000 bytes |
 | 422 | Strict command or calculation failure, or `comparison_payload_limit` |
-| 503 | Unconfigured/missing/busy storage, schema mismatch or failed content verification |
+| 503 | Unconfigured, unreachable or busy storage, migration mismatch or failed content verification |
 
 Storage errors retain `{detail: {code, message}}`; busy writes include
-`Retry-After: 1`. Comparison routes require an existing store and never initialize
-one. No accepted response is returned before commit.
+`Retry-After: 1`. Comparison routes require a migrated database and never create
+or change the schema. No accepted response is returned before commit.
 
-[Verify, backup and restore](CASE_STORAGE.md#verify-backup-and-restore) support
-both schemas and preserve both kinds of successful operation UUIDs/receipts.
-V1 verification output retains its original counts. V2 adds comparison and
-comparison-operation counts, which must agree separately from the unchanged
-revision/run/event/case-operation equality. See [verification](VERIFICATION.md)
-for the repository checks.
+[`tools.case_store verify`](CASE_STORAGE.md#verify-back-up-and-import) checks
+every comparison record and its operation receipt alongside the case history;
+comparison and comparison-operation counts must agree. See
+[verification](VERIFICATION.md) for the repository checks.

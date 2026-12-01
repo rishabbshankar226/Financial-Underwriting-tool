@@ -1,4 +1,4 @@
-# Render Blueprint for Spreadline (semi-beta FastAPI + React workspace).
+# Render Blueprint for Spreadline (FastAPI + React workspace with Supabase accounts).
 # See docs/RENDER_DEPLOYMENT.md for configuration, persistence, and verification.
 services:
   - type: web
@@ -10,16 +10,18 @@ services:
     autoDeployTrigger: checksPass
     healthCheckPath: /health
     envVars:
-      - key: SPREADLINE_OPERATOR_ID
-        value: render-beta
-      # Render generates a 256-bit bearer secret; enter it in "Connect the workspace"
-      # or replace it in the Render Dashboard Environment tab with your chosen beta token.
-      - key: SPREADLINE_API_TOKEN
-        generateValue: true
-      # Free instances use an ephemeral filesystem; restarts clear saved cases.
-      # For durable beta storage, upgrade to a paid plan with a Persistent Disk mounted
-      # at /var/data and set SPREADLINE_CASE_DB to /var/data/cases.sqlite3.
-      - key: SPREADLINE_CASE_DB
-        value: /app/.spreadline-data/cases.sqlite3
+      # Supabase project origin; the API verifies access tokens against its published signing keys.
+      - key: SPREADLINE_SUPABASE_URL
+        value: https://lggpedznhpogczgrognz.supabase.co
+      # Public values compiled into the browser bundle (Docker build args). The publishable key is
+      # meant to ship to browsers; the secret key is never used by Spreadline.
+      - key: VITE_SUPABASE_URL
+        value: https://lggpedznhpogczgrognz.supabase.co
+      - key: VITE_SUPABASE_PUBLISHABLE_KEY
+        value: sb_publishable_GA4ojQvRGxY23QoEnClowA_BjXWuKvm
+      # Secret: Supabase session-pooler URL for the spreadline_app login, set in the Render Dashboard.
+      # postgresql://spreadline_app.lggpedznhpogczgrognz:<password>@aws-1-us-west-2.pooler.supabase.com:5432/postgres?sslmode=require
+      - key: SPREADLINE_DATABASE_URL
+        sync: false
       - key: SPREADLINE_STATIC_DIR
         value: /app/frontend/dist

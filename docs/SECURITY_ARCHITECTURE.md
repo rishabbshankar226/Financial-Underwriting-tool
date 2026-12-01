@@ -1,86 +1,132 @@
 # Security architecture and deployment requirements
 
-Reviewed October 15, 2026. Supported scope: one configured operator credential,
-one private SQLite store, and the browser workspace. The approved access
-contract is implemented; [verification](VERIFICATION.md) records its tests.
+Reviewed December 1, 2026. Supported scope: individual user accounts in
+Supabase Auth, one Supabase Postgres database whose saved cases belong to the
+account that created them, and the browser workspace.
+[Verification](VERIFICATION.md) records the tests.
+
+## Accounts
+
+People create an account with an email address and a password (8 to 72
+characters) and must confirm the address from an emailed link before the first
+sign-in. Supabase Auth stores the account and issues sessions: a short-lived
+access token (a JWT, 1 hour by default) and a single-use refresh token.
+Anonymous sign-ins and account linking are off. Password resets go through an
+emailed link. Open sign-up requires a production email sender (custom SMTP in
+Supabase); Supabase's built-in sender is rate-limited and meant for testing.
 
 ## Access boundary
 
 ASGI authentication runs before request buffering, route parsing, calculations
-and storage dependencies. Every application route requires one Bearer header
-except minimal `GET /health` (and, when `SPREADLINE_STATIC_DIR` is configured
-for container hosting, the public UI shell at `GET`/`HEAD` `/` and static bundle
-files under `/assets/`). Permitted CORS preflight is public; it does not
-invoke protected handlers. CORS is not used as authentication. WebSockets are
-refused.
+and storage. Every application route requires exactly one
+`Authorization: Bearer <access token>` header except minimal `GET /health`
+and, when `SPREADLINE_STATIC_DIR` is set, the public UI shell (`GET`/`HEAD` `/`)
+and bundle files under `/assets/`. Permitted CORS preflight is public and runs
+no handler. CORS is not authentication. WebSockets are refused.
 
-`SPREADLINE_API_TOKEN` must be a cryptographically random ASCII bearer secret
-of 32–4,096 characters. `SPREADLINE_OPERATOR_ID` is a non-secret ASCII identifier
-of 1–128 characters. The demonstration ID and secret-as-ID are forbidden.
-Invalid configuration fails closed with 503 naming the variable; missing,
-malformed, wrong or repeated credentials return 401 with a Bearer challenge.
-Comparison uses `hmac.compare_digest`. Application errors do not echo secrets.
-Protected responses use `no-store` and `nosniff`.
+The API verifies access tokens itself, without calling Supabase per request:
 
-New case/comparison events record the authenticated credential's configured
-operator ID. Commands cannot supply identity or database placement. Original
-archives, hashes and committed retry receipts retain their original identity
-and bytes after credential rotation. Shared credentials do not independently
-identify a person. Direct Python store use and the storage CLI rely on host
-permissions; their compatibility defaults cannot bypass the HTTP guard.
+- Signing keys come from `<SPREADLINE_SUPABASE_URL>/auth/v1/.well-known/jwks.json`,
+  fetched by a background thread every 10 minutes and soon after an unknown key
+  id appears. Requests only read the in-memory key set. Until the first fetch
+  succeeds, protected routes answer 503 `authentication_unavailable`.
+- Only asymmetric `ES256` and `RS256` keys are accepted. The algorithm must
+  match the key named by `kid`; `none`, HMAC and algorithm-confusion tokens fail.
+- Required claims: `exp`, `iat`, `sub`, `aud = authenticated`,
+  `iss = <project>/auth/v1`, `role = authenticated`. `is_anonymous = true` is
+  refused. `sub` must be a canonical lowercase UUID. Clock leeway is 30 seconds.
+- Missing, malformed, expired, repeated or otherwise invalid tokens get 401 with
+  a Bearer challenge. A missing or invalid `SPREADLINE_SUPABASE_URL` fails closed
+  with 503 naming the variable. Errors never echo tokens. Protected responses
+  use `no-store` and `nosniff`.
 
-## Browser credential and data handling
+Signing out or resetting a password does not revoke access tokens already
+issued: one stays valid until it expires (at most about an hour). Revoking a
+signing key in Supabase invalidates its tokens once the API refreshes its keys.
 
-The workspace mounts only after explicit credential verification. The token
-stays in module memory, never a URL, persistent browser storage, pending-write
-journal or built asset. Requests attach it only to the configured API origin,
-refuse caller authorization overrides and redirects, omit cookies and referrers,
-disable response caching, and have a 30-second deadline. Remote origins require
-HTTPS; loopback HTTP is supported for local operation.
+## Identity and data isolation
 
-Reload, disconnect or 401 requires re-entry. Disconnect aborts active requests
-and unmounts financial views; obsolete responses cannot restore a session or
-result. An interrupted write may already have committed. Its exact command,
-UUID and ETag remain in tab-local session storage for explicit review/retry;
-credential entry never submits it automatically. That journal can contain
-financial data. Disconnect does not erase it, and shared-browser use requires
-an appropriate host/browser-session policy. A compromised same-origin script,
-browser extension or host can read page memory and data; authentication does
-not defend against a compromised client or host.
+The account id (`sub`) is the owner of every saved row and the recorded actor
+of every new revision and comparison. Commands cannot supply identity, owner or
+database placement; extra fields are rejected. Isolation is enforced twice:
 
-The only durable browser value is the display theme. Local storage key
-`spreadline.theme.v1` holds `light` or `dark`. It never contains a credential, case data or
-journal content, it is read and written only through `transport.ts`, and an
-unreadable store leaves the page light. Clearing site data resets it.
+1. Every store query carries an explicit `owner_id` predicate. Another account's
+   case, revision or comparison is answered exactly as one that does not exist
+   (404), and Idempotency-Keys are per account, so reusing another account's key
+   creates your own record instead of revealing theirs.
+2. Postgres row-level security. Tables live in schema `spreadline`. The API runs
+   every transaction as role `spreadline_app` (`SET LOCAL ROLE`), which has no
+   `BYPASSRLS` and sees only rows whose `owner_id` equals the transaction-local
+   setting `spreadline.owner_id`. A query that forgot its predicate still sees no
+   other account's rows, and inserts for another owner are refused.
+
+Foreign keys carry `owner_id`, so no row can point into another account's
+history. History tables are append-only (update, delete and truncate triggers);
+only a case's head pointer moves. Supabase's API roles (`anon`,
+`authenticated`, `service_role`) have no privileges on the schema, and the
+project's Data API is turned off, so the publishable key in the browser cannot
+reach case data. The API never uses Supabase's secret key.
+
+Records imported from the earlier single-operator SQLite store keep their
+original recorded actor and exact bytes; the import assigns them an owner.
+
+## Browser session and data handling
+
+supabase-js keeps the session in `sessionStorage`: a reload keeps you signed in
+and closing the tab signs you out. Tokens are therefore readable by any script
+running on the page origin, like any browser-held session; the page loads no
+third-party scripts. Email links return the session in the URL fragment, which
+is never sent to a server, and supabase-js removes it from the address bar.
+
+Requests attach the current access token, read per request so a background
+refresh never interrupts work, only to the configured API origin. They refuse
+caller authorization overrides and redirects, omit cookies and referrers,
+disable response caching and have a 30-second deadline. Remote origins require
+HTTPS; loopback HTTP is supported for local operation. A 401 triggers one
+session renewal and is never resent automatically; if renewal fails the page
+signs out.
+
+Sign-out aborts active requests and unmounts financial views; obsolete
+responses cannot restore a session or result. An interrupted write may already
+have committed. Its exact command, UUID and ETag stay in page memory for
+explicit review and retry by the same account. Signing in as a different
+account in the same tab clears that tracking. Drafts and retry tracking do not
+survive a reload. A compromised same-origin script, browser extension or host
+can read page memory and the session; authentication does not defend against a
+compromised client or host.
+
+The only durable browser value besides the tab-scoped session is the display
+theme (`spreadline.theme.v1` in local storage).
 
 ## Implemented controls
 
 | Control | Implementation | Scope |
 | --- | --- | --- |
-| Request budget | Actual POST/PUT/PATCH bytes capped at 1,000,000 before buffering; early stop/disconnect tests | Reverse-proxy rate/concurrency limits remain deployment controls |
+| Request budget | Actual POST/PUT/PATCH bytes capped at 1,000,000 before buffering; early stop/disconnect tests | Reverse-proxy rate/concurrency limits remain deployment controls; Supabase Auth applies its own sign-in and email rate limits |
 | Structured input | Duplicate-key, UTF-8, depth and finite-token checks; extra fields forbidden; boolean money rejected | Supplied financial evidence is not authenticated |
 | Numeric domains | 34 input digits; isolated 96-digit contexts/traps; finite rates/terms/results | Explicit supported mathematical domains |
-| Atomic writes | Operation identity, strong ETags, transactions, immutable records and original receipts | Single-host local store |
-| Archive integrity | Content/command hashes, schema identity and byte-preserving receipts | Consistency checks, not signatures against a hostile administrator |
-| File creation | New POSIX stores/backups use 0600, including under umask 0 | Existing files retain permissions; disk encryption is external |
-| SQL input | Bound values and explicit editable-field/path allowlists | Store/backup placement remains operator-controlled |
+| Atomic writes | Operation identity per account, strong ETags, transactions, row locks, immutable records and original receipts | One Postgres database |
+| Archive integrity | Content/command hashes, migration checksums and byte-preserving receipts | Consistency checks, not signatures against a hostile database administrator |
+| Tenant isolation | Owner predicates, owner-carrying foreign keys, row-level security, no API-role grants | Database superusers and the migration login bypass row-level security by design |
+| SQL input | Bound values and explicit editable-field/path allowlists | Migrations run only through `tools.db` as the database owner |
 | SBA source | Exact pinned workbook hash and dated provenance; ambiguous rows refused | Limited screens; no complete eligibility attestation |
 | Dependencies | Exact pins, pip consistency, npm audit and dated OSV evidence | Advisory results are point-in-time |
 
 ## Deployment controls
 
-Serve through reviewed TLS termination and trusted network boundaries. Review
-the existing CORS origin allowlist for the deployment; credentials are never
-part of an origin or URL. Configure request/rate limits, protect logs from
-header/body capture, rotate tokens through the deployment environment, and
-use the non-secret operator ID for new accepted events. Restrict host, store,
-backup and CLI access; review existing file permissions, encryption/key
-management, retention, recovery, monitoring and incident response.
+Serve through reviewed TLS termination. Keep `SPREADLINE_DATABASE_URL` (the
+`spreadline_app` password) and the migration URL in the hosting provider's
+secret store; never commit them. Use Supabase's session pooler over TLS. Rotate
+the database password and JWT signing keys through Supabase. Configure custom
+SMTP before inviting other people, keep the Site URL and redirect allowlist to
+the deployed origin, and review Supabase Auth rate limits. Protect logs from
+header/body capture. Back up with Supabase's backups or `pg_dump` and restrict
+who holds the database owner login.
 
-The application provides no multi-user tenant separation, MFA, external OCR
-service, bureau connection or LLM tool boundary. Credit-policy approval,
-independent validation and applicable institutional privacy/security obligations
-remain the institution's responsibility. The
+The application provides no MFA, shared team workspaces, external OCR service,
+bureau connection or LLM tool boundary. Credit-policy approval, independent
+validation and applicable institutional privacy/security obligations remain the
+institution's responsibility. The
 [FTC Safeguards Rule](https://www.ftc.gov/legal-library/browse/rules/safeguards-rule)
 is a primary reference for applicability review; this document is not a
 compliance certification.

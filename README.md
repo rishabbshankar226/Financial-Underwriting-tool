@@ -4,20 +4,22 @@ Deterministic underwriting calculations, exact financial reports, and immutable
 local assessment records. The FastAPI service calculates commercial and
 consumer ratios and policy comparisons. A React workspace opens on a start
 screen, explains each decision, and reviews dated spreads, debt capacity,
-analyst edits and scenario comparisons. SQLite retains original inputs,
-decisions, traces, policies, and retry receipts.
+analyst edits and scenario comparisons. Each person signs in with their own
+account (Supabase Auth); saved cases live in Supabase Postgres, belong to the
+account that created them, and keep original inputs, decisions, traces,
+policies, and retry receipts.
 
 **Render semi-beta deployment:** Configured in [`render.yaml`](render.yaml)
 and [`Dockerfile`](Dockerfile). The container builds the React workspace and
 serves it alongside the FastAPI backend on one origin; see the
-[Render deployment](docs/RENDER_DEPLOYMENT.md) guide for setup, credentials,
-and persistent disk configuration. Default credit rules remain illustrative
+[Render deployment](docs/RENDER_DEPLOYMENT.md) guide for the Supabase project,
+environment and rollout. Default credit rules remain illustrative
 and require institutional approval and independent validation before actual
 lending; use synthetic data unless your deployment and governance controls are
 configured for production use.
 
-The supported deployment is one operator credential and one private database.
-Financial and storage routes require authentication before processing inputs.
+Each saved case is private to the account that created it. Financial and
+storage routes require a signed-in account before processing inputs.
 SBA screens use a pinned official workbook and dated measurement evidence;
 they explicitly report incomplete eligibility. Default credit rules remain
 illustrative and require institutional approval and independent validation
@@ -36,7 +38,8 @@ policy or certify regulatory compliance.
 | `field_errors.py`, `contract_errors.py` | Field-mapped validation errors added beside the unchanged `detail` |
 | `cases.py`, `comparison_storage.py` | Atomic immutable records, original receipts, integrity verification and pagination |
 | `main.py`, route adapters, `request_limits.py` | Bounded HTTP intake, exact numeric-token decoding and error translation |
-| `authentication.py` | Environment-loaded Bearer verification and server-derived operator identity before request processing |
+| `authentication.py` | Local verification of Supabase access tokens (cached signing keys) before request processing; the account id is the owner and recorded actor |
+| `database.py`, `db_migrations.py`, `migrations/` | Postgres pool, owner-scoped transactions under row-level security, ordered SQL migrations |
 | `sba.py`, `backend/data/` | Verified official size rows, dated evidence checks and incomplete eligibility screens |
 | `frontend/src/` | Start screen and tabbed views, typed response guards, background analysis, exact editor values, report formatting and explicit write recovery |
 | `gate/reference_calculator.py` | Independent Decimal reference formulas and named mutation checks |
@@ -125,13 +128,12 @@ Capacity is policy arithmetic, not an approval. See
 
 ## Setup
 
-For Render semi-beta container deployment, see the
-[Render deployment](docs/RENDER_DEPLOYMENT.md) guide and [`render.yaml`](render.yaml).
-For local development:
+For the Render deployment, see the [Render deployment](docs/RENDER_DEPLOYMENT.md)
+guide and [`render.yaml`](render.yaml). For local development:
 
 Prerequisites: Python 3.12, Node.js 22.12 or later in the supported Node 22 line,
-SQLite from Python 3.12, and free ports 8000/5173 for browser tests. CI uses
-Python 3.12 and Node 22.
+Docker (for the local Supabase stack), and free ports 8000/5173 for browser
+tests. CI uses Python 3.12, Node 22 and Postgres 17.
 
 From the repository root:
 
@@ -147,150 +149,98 @@ Runtime-only installations use `backend/requirements.txt` with
 packages and pinned mypy/Ruff. All direct versions and transitive resolutions
 are pinned; npm uses `frontend/package-lock.json`.
 
-Configure a cryptographically random operator token obtained from your private
-credential manager. It must contain 32–4,096 ASCII bearer characters. The
-following Bash input keeps its value out of shell history and command output:
+Start a local Supabase stack (Auth, Postgres and the Mailpit mail catcher) from
+the repository root. [`supabase/config.toml`](supabase/config.toml) requires email
+confirmation, as production does:
 
 ```bash
-read -r -s -p 'Operator API token: ' SPREADLINE_API_TOKEN
-export SPREADLINE_API_TOKEN
-export SPREADLINE_OPERATOR_ID=local-underwriter
+npx -y supabase@2.122.1 start -x realtime,storage-api,imgproxy,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
+npx -y supabase@2.122.1 status
 ```
 
-The operator ID is a non-secret ASCII identifier of 1–128 characters. It must
-start with a letter or digit; remaining characters may also include `_.:@-`.
-The archived demonstration ID and an ID equal to the token are rejected.
-An absent or invalid configuration fails closed with 503 and names the required
-environment variable without exposing its value.
+`status` prints the API URL (`http://127.0.0.1:54321`), the local publishable
+key, the database URL and the Mailpit URL (`http://127.0.0.1:54324`), where
+confirmation and reset emails arrive. Apply the schema once, as the database
+owner, and give the API role a local password:
+
+```bash
+cd backend
+export SPREADLINE_MIGRATION_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres
+python -m tools.db migrate
+psql "$SPREADLINE_MIGRATION_URL" -c "ALTER ROLE spreadline_app LOGIN PASSWORD 'spreadline-local'"
+```
 
 Start the backend in that shell with the Python environment active:
 
 ```bash
-cd backend
+export SPREADLINE_SUPABASE_URL=http://127.0.0.1:54321
+export SPREADLINE_DATABASE_URL=postgresql://spreadline_app:spreadline-local@127.0.0.1:54322/postgres
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-In another terminal:
+In another terminal, with the local publishable key from `supabase status`:
 
 ```bash
 cd frontend
+export VITE_SUPABASE_URL=http://127.0.0.1:54321
+read -r -p 'Local publishable key: ' VITE_SUPABASE_PUBLISHABLE_KEY && export VITE_SUPABASE_PUBLISHABLE_KEY
 VITE_API_URL=http://127.0.0.1:8000 npm run dev -- --host 127.0.0.1
 ```
 
-Open `http://127.0.0.1:5173`. `VITE_API_URL` sets the API base at frontend
-startup/build time; its default is `http://localhost:8000`. Enter the operator
-token in **Connect workspace**. The application verifies access before mounting
-the financial workspace. Keep credentials out of URLs and the public bundle.
-Remote API URLs require HTTPS; HTTP is accepted only on loopback.
+Open `http://127.0.0.1:5173`, choose **Create an account**, open the
+confirmation link from Mailpit, and the workspace opens. `VITE_API_URL` sets the
+API base at frontend startup/build time; its default is `http://localhost:8000`
+in development and the page's own origin in a production build. Remote API URLs
+require HTTPS; HTTP is accepted only on loopback.
 
-Credentials remain in page memory. Reload, disconnect or a 401 requires re-entry.
-Disconnect cancels in-flight requests and clears the view. Requests have a
-30-second deadline, do not follow redirects, omit cookies, and send the token
-only to the configured API origin. Pending writes remain available for explicit
-review and exact retry; reconnecting never submits them automatically.
+The session is kept for the browser tab: reloads keep you signed in and closing
+the tab signs you out. Sign-out cancels in-flight requests and clears the view.
+Requests have a 30-second deadline, do not follow redirects, omit cookies, and
+send the access token only to the configured API origin. Pending writes remain
+available to the same account for explicit review and exact retry; signing in
+never submits them automatically.
 
-Submit the complete v2 example:
-
-```bash
-curl --fail-with-body http://127.0.0.1:8000/commercial/assessment \
-  --header @- --data-binary @backend/fixtures/alpine_dated_v2.json <<HEADERS
-Authorization: Bearer $SPREADLINE_API_TOKEN
-Content-Type: application/json
-HEADERS
-```
-
-All application routes, including `/openapi.json`, `/docs` and `/redoc`, require
-one Bearer header. Missing, invalid or duplicate authorization returns 401 with
-a Bearer challenge. `GET /health` returns only `{"status":"ok"}` publicly;
-permitted CORS preflight is public and grants no application access. Protected
-responses use `Cache-Control: no-store`. See [security architecture](docs/SECURITY_ARCHITECTURE.md)
-for TLS, browser storage and host operating requirements.
+All application routes, including `/me`, `/openapi.json`, `/docs` and `/redoc`,
+require one `Authorization: Bearer <access token>` header. Missing, invalid,
+expired or duplicate authorization returns 401 with a Bearer challenge.
+`GET /health` returns only `{"status":"ok"}` publicly; permitted CORS preflight
+is public and grants no application access. Protected responses use
+`Cache-Control: no-store`. See [security architecture](docs/SECURITY_ARCHITECTURE.md)
+for token verification, isolation and browser storage.
 
 ## Contracts and storage
 
-| Interface | Behavior |
-| --- | --- |
-| `POST /commercial/decision` | Undated commercial rules and reasons |
-| `POST /commercial/assessment` | Dated v2 spread, raw/reported facts, policy and trace |
-| `POST /commercial/analysis` | Read-only `commercial-analysis-v1` of a dated v2 request: spreads, debt capacity, breakevens, schedule, coverage grid and explanation |
-| `POST /consumer/decision` | DTI and configured policy/documentation checks |
-| `POST /sba/evaluate` | Dated `sba-screen-v2` input and strict `sba-screen-result-v2`; completed screens and unresolved eligibility requirements |
-| `/cases` | Dated case creation, original reads, revisions, replay, and listing search (`q`, `outcome`, `sort`) |
-| `/cases/{id}/revisions/{revision}/analysis` | Read-only analysis of a stored revision under its retained policy after exact replay |
-| `/cases/{id}/revisions/{revision}/scenarios/preview` | Read-only shocks under the selected saved policy |
-| `/cases/{id}/revisions/{revision}/scenario-comparisons` | Immutable reviewed comparison retention |
+Saved cases live in schema `spreadline` of the configured Postgres database,
+created only by `python -m tools.db migrate`; the API refuses storage (503
+`storage_schema`) unless this build's migrations are applied exactly. Every row
+carries its owner's account id. Another account's case answers exactly like a
+case that does not exist. Archived numeric v1 records, hashes, and original
+receipts are preserved and readable as original JSON; their unsupported
+calculator returns `replay_unavailable`. Archived numeric assessments are
+read-only. Current v2 replay compares exact financial strings under the
+retained policy. An unset `SPREADLINE_DATABASE_URL` leaves stateless routes
+available and returns 503 from saved-case routes.
 
-POST/PUT/PATCH bodies are limited to 1,000,000 actual bytes before framework
-buffering and store dependencies. JSON rejects duplicates, non-finite tokens,
-invalid UTF-8 and nesting above 128 containers. Unknown model fields and
-boolean-as-money values are rejected. Oversized requests return 413; invalid
-financial input returns 422. Storage errors use `{detail: {code, message}}`.
+Saved writes require one operation UUID (unique per account); edits also require
+the selected strong ETag. Original committed retries retain their receipts. New
+operations, stale ETags, conflicting keys, and unresolved browser tracking have
+explicit states. Neither an ETag nor an operation UUID authenticates a caller.
+New events record the signed-in account id. Records imported from the earlier
+SQLite store keep their original recorded actor.
 
-Contract rejections and rejected saved edits keep that `detail` unchanged. They
-also add a `field-errors-v1` `errors` envelope, in which each item names:
-- the submitted field, as a JSON Pointer;
-- a stable code;
-- a plain message;
-- any violated limit.
-
-See the [assessment contract](docs/ASSESSMENT_CONTRACT.md#field-mapped-errors-field-errors-v1).
-
-The bundled SBA workbook is effective March 17, 2023 and was verified through
-October 15, 2026. Its bytes, URL, hash and row references are checked. The loader
-supports 850 unambiguous receipts/employee rows and refuses 128 rows with
-footnotes, industry exceptions or unsupported measures. Inputs require a
-completed three- or five-fiscal-year receipts average, or the integer ceiling
-of a 24-month pay-period employee average, with dates, affiliate treatment and
-a source reference. Unsupported periods or assessment dates fail explicitly.
-Passing size and configured coverage screens returns `review_required` with
-`eligibility_status: incomplete`; owner-resource arithmetic never establishes
-credit elsewhere. See the complete [SBA methodology and example](docs/SBA_SCREENING.md).
-
-Current financial versions are:
-- `commercial-assessment-v2`, `commercial-calculation-v2` and `assessment-json-v2`;
-- the v2 scenario versions;
-- the additive read-only `commercial-analysis-v1`, `field-errors-v1` and
-  `case-listing-v2` contracts, approved in the
-  [usability record](docs/ANALYST_USABILITY_APPROVAL.md).
-The SQL schema and storage wrappers remain unchanged. Archived numeric v1
-records, hashes, and original receipts are preserved. They remain readable as
-original JSON; their unsupported calculator returns `replay_unavailable`.
-Archived numeric assessments are read-only. Current v2 replay compares exact
-financial strings under the retained policy.
-
-Enable local storage from `backend`, with the server stopped:
+From `backend`, with the database owner URL in `SPREADLINE_MIGRATION_URL`:
 
 ```bash
-mkdir -p .spreadline-data/backups
-export SPREADLINE_CASE_DB="$PWD/.spreadline-data/cases.sqlite3"
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+python -m tools.case_store verify                       # every account's history
+python -m tools.case_store verify --owner <account-uuid>
+python -m tools.case_store import-sqlite --source .spreadline-data/cases.sqlite3 --owner <account-uuid>
 ```
 
-New database files and backup copies use private mode 0600 on POSIX systems.
-Existing stores are not chmodded or upgraded automatically. Review permissions
-on existing files before use. Missing `SPREADLINE_CASE_DB` leaves stateless
-routes available and returns 503 from saved-case routes.
+`import-sqlite` copies a schema v1 or v2 SQLite store into one account byte for
+byte and verifies it before committing; it refuses cases that already exist.
+Backups are Supabase's (daily on hosted projects) or `pg_dump`.
 
-Saved writes require one operation UUID; edits also require the selected strong
-ETag. Original committed retries retain their receipts. New operations, stale
-ETags, conflicting keys, and unresolved browser tracking have explicit states.
-Neither an ETag nor an operation UUID authenticates a caller.
-New events record the server-configured operator ID, identifying the credential
-used. Archived actors and original committed receipts remain unchanged after
-token/operator rotation. This model provides no separate human verification,
-multi-user tenancy or MFA. Local storage CLI access relies on host permissions.
-
-From `backend`:
-
-```bash
-python -m tools.case_store verify --source .spreadline-data/cases.sqlite3
-python -m tools.case_store backup --source .spreadline-data/cases.sqlite3 \
-  --destination .spreadline-data/backups/review.sqlite3
-python -m tools.case_store restore --source .spreadline-data/backups/review.sqlite3 \
-  --destination .spreadline-data/restored.sqlite3
-```
-
-Destinations must be fresh. See [storage](docs/CASE_STORAGE.md),
+See [storage](docs/CASE_STORAGE.md),
 [scenario retention](docs/SCENARIO_COMPARISONS.md), and
 [workspace recovery](docs/WORKSPACE.md). Environment files and local databases
 are ignored by git.
