@@ -1,15 +1,15 @@
 """Analysis routes are authenticated, bounded, read-only and tied to the assessment they explain."""
 
 import json
-import os
-import sqlite3
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
+import psycopg
 import pytest
+from accounts import USER_A, USER_B, bearer
 from api_client import TestClient
 from app.assessment import assess_commercial
 from app.case_contracts import CaseCreate
@@ -20,14 +20,22 @@ from app.scenario_routes import configured_read_store
 
 ORIGIN = "http://localhost:5173"
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/alpine_dated_v2.json"
+TABLES = ("cases", "revisions", "runs", "events", "successful_operations")
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("SPREADLINE_CASE_DB", str(tmp_path / "cases.sqlite3"))
+def client(database_url):
     with TestClient(app, raise_server_exceptions=False) as instance:
         yield instance
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def owner(owner_database_url):
+    """Superuser connection to the same database: raw reads and locks."""
+    with psycopg.connect(owner_database_url, autocommit=True) as connection:
+        connection.execute("SET search_path = spreadline")
+        yield connection
 
 
 def create(client):
@@ -49,12 +57,13 @@ def analysis_path(case_id, revision=1, suffix=""):
     return f"/cases/{case_id}/revisions/{revision}/analysis{suffix}"
 
 
-def counts():
-    with sqlite3.connect(os.environ["SPREADLINE_CASE_DB"]) as connection:
-        return [
-            connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
-            for table in ("cases", "revisions", "runs", "events", "successful_operations")
-        ]
+def counts(owner):
+    return [owner.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in TABLES]
+
+
+def contents(owner):
+    """Every stored row of every case table, for proving a read wrote nothing."""
+    return {table: [row[0] for row in owner.execute(f"SELECT t::text FROM {table} t ORDER BY 1")] for table in TABLES}
 
 
 @pytest.mark.parametrize("suffix", ["", "/"])
@@ -85,9 +94,8 @@ def test_stateless_analysis_rejects_invalid_input_with_field_errors(client):
 
 @pytest.mark.parametrize("suffix", ["", "/"])
 @pytest.mark.parametrize("body", [None, b"", b"{}"])
-def test_saved_analysis_reads_the_retained_revision_without_writing(client, saved, suffix, body):
-    database = Path(os.environ["SPREADLINE_CASE_DB"])
-    before = database.read_bytes()
+def test_saved_analysis_reads_the_retained_revision_without_writing(client, saved, owner, suffix, body):
+    before = contents(owner)
     options = {} if body is None else {"content": body, "headers": {"Content-Type": "application/json"}}
     response = client.post(analysis_path(saved["case_id"], suffix=suffix), **options)
     assert response.status_code == 200, response.text
@@ -97,12 +105,12 @@ def test_saved_analysis_reads_the_retained_revision_without_writing(client, save
         key: saved[key] for key in ("case_id", "revision", "run_id", "input_hash", "payload_hash")
     }
     assert result["assessment_fingerprint"] == saved["assessment"]["fingerprint"]
-    assert database.read_bytes() == before and counts() == [1, 1, 1, 1, 1]
+    assert contents(owner) == before and counts(owner) == [1, 1, 1, 1, 1]
 
 
-def test_saved_analysis_uses_the_policy_retained_with_the_revision(client):
+def test_saved_analysis_uses_the_policy_retained_with_the_revision(client, database_url):
     strict = replace(DEFAULT_POLICY, commercial_min_fccr=Decimal("1.5"))
-    store = CaseStore(os.environ["SPREADLINE_CASE_DB"], policy_provider=lambda: strict)
+    store = CaseStore(database_url, owner_id=USER_A, policy_provider=lambda: strict)
     command = CaseCreate.model_validate_json(
         json.dumps({"input": json.loads(FIXTURE.read_text()), "rationale": "Stricter retained policy"})
     )
@@ -131,7 +139,7 @@ def test_saved_analysis_rejects_any_command_content(client, saved):
         ("malformed", 503, "storage_integrity"),
     ],
 )
-def test_unusable_retained_baselines_are_refused_without_writing(client, kind, status, code):
+def test_unusable_retained_baselines_are_refused_without_writing(client, database_url, owner, kind, status, code):
     def recorded(request, policy):
         result = assess_commercial(request, policy)
         if kind == "unsupported":
@@ -144,7 +152,7 @@ def test_unusable_retained_baselines_are_refused_without_writing(client, kind, s
             return SimpleNamespace(model_dump=lambda **kwargs: raw)
         return result
 
-    store = CaseStore(os.environ["SPREADLINE_CASE_DB"], assessment_operation=recorded)
+    store = CaseStore(database_url, owner_id=USER_A, assessment_operation=recorded)
     command = CaseCreate.model_validate_json(
         json.dumps({"input": json.loads(FIXTURE.read_text()), "rationale": "Retained baseline"})
     )
@@ -155,16 +163,16 @@ def test_unusable_retained_baselines_are_refused_without_writing(client, kind, s
             raise ValueError("Retained definition cannot be evaluated")
 
         app.dependency_overrides[configured_read_store] = lambda: CaseStore(
-            store.path, initialize=False, assessment_operation=unavailable
+            store.database, owner_id=USER_A, assessment_operation=unavailable
         )
-    before = store.path.read_bytes()
+    before = contents(owner)
     response = client.post(analysis_path(snapshot.case_id), headers={"Origin": ORIGIN})
     assert response.status_code == status, response.text
     assert response.json()["detail"]["code"] == code
     if kind == "unsupported":
         assert response.json()["detail"]["message"] == "The retained assessment definition cannot support this analysis"
     assert response.headers["access-control-allow-origin"] == ORIGIN
-    assert store.path.read_bytes() == before and counts() == [1, 1, 1, 1, 1]
+    assert contents(owner) == before and counts(owner) == [1, 1, 1, 1, 1]
 
 
 @pytest.mark.parametrize(
@@ -184,10 +192,41 @@ def test_saved_analysis_locator_guards(client, saved, locator, status, code):
 
 
 def test_saved_analysis_requires_configured_storage(client, saved, monkeypatch):
-    monkeypatch.delenv("SPREADLINE_CASE_DB")
+    monkeypatch.delenv("SPREADLINE_DATABASE_URL")
     response = client.post(analysis_path(saved["case_id"]))
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "storage_not_configured"
+
+
+def test_busy_storage_returns_readable_retry_without_writing(client, saved, database_url, owner):
+    app.dependency_overrides[configured_read_store] = lambda: CaseStore(database_url, owner_id=USER_A, timeout=0.05)
+    try:
+        with owner.transaction():
+            # Reads take no row locks; only an exclusive table lock can block the saved revision read.
+            owner.execute("LOCK TABLE revisions IN ACCESS EXCLUSIVE MODE")
+            response = client.post(analysis_path(saved["case_id"]), headers={"Origin": ORIGIN})
+        assert response.status_code == 503, response.text
+        assert response.json()["detail"]["code"] == "storage_busy"
+        assert response.headers["retry-after"] == "1"
+        assert response.headers["access-control-allow-origin"] == ORIGIN
+    finally:
+        app.dependency_overrides.pop(configured_read_store)
+    assert counts(owner) == [1, 1, 1, 1, 1]
+    assert client.post(analysis_path(saved["case_id"])).status_code == 200
+
+
+@pytest.mark.parametrize("suffix", ["", "/"])
+def test_another_account_cannot_analyze_or_detect_a_case_it_does_not_own(client, saved, owner, suffix):
+    before = contents(owner)
+    unknown = client.post(analysis_path(str(uuid4()), suffix=suffix), headers=bearer(USER_B))
+    response = client.post(analysis_path(saved["case_id"], suffix=suffix), headers={**bearer(USER_B), "Origin": ORIGIN})
+    assert response.status_code == 404, response.text
+    # Indistinguishable from a case that does not exist at all.
+    assert response.json() == unknown.json()
+    assert response.json()["detail"]["code"] == "revision_not_found"
+    assert response.headers["access-control-allow-origin"] == ORIGIN
+    assert contents(owner) == before and counts(owner) == [1, 1, 1, 1, 1]
+    assert client.post(analysis_path(saved["case_id"], suffix=suffix)).status_code == 200
 
 
 @pytest.mark.parametrize("suffix", ["", "/"])

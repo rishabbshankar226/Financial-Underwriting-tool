@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from accounts import USER_A
 from app.assessment import assess_commercial
 from app.assessment_contracts import CommercialAssessmentRequest
 from app.case_contracts import CaseCreate
@@ -21,15 +22,17 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 ZERO = dict(revenue_change="0", cogs_change="0", operating_expense_change="0", proposed_rate_change_bps="0")
 
 
-def saved_baseline(tmp_path, payload=None, policy=DEFAULT_POLICY):
+def saved_baseline(database_url, payload=None, policy=DEFAULT_POLICY):
+    """A new saved case (its own case, revision and run) in this test's database."""
     payload = payload or json.loads((FIXTURES / "alpine_dated.json").read_text())
     command = CaseCreate.model_validate_json(json.dumps({"input": payload, "rationale": "Synthetic baseline"}))
-    return CaseStore(tmp_path / (str(uuid4()) + ".sqlite3"), policy_provider=lambda: policy).create(command, str(uuid4())).snapshot
+    store = CaseStore(database_url, owner_id=USER_A, policy_provider=lambda: policy)
+    return store.create(command, str(uuid4())).snapshot
 
 
-@pytest.fixture(scope="module")
-def baseline(tmp_path_factory):
-    return saved_baseline(tmp_path_factory.mktemp("scenario-baseline"))
+@pytest.fixture
+def baseline(database_url):
+    return saved_baseline(database_url)
 
 
 def scenario(key="downside", **shocks):
@@ -115,7 +118,7 @@ def test_scenarios_are_independent_and_request_order_only_orders_results(baselin
 
 
 @pytest.mark.parametrize("kind", ["single", "gap", "fiscal", "unavailable"])
-def test_stress_never_replaces_observed_history(tmp_path, kind):
+def test_stress_never_replaces_observed_history(database_url, kind):
     data = json.loads((FIXTURES / "alpine_dated.json").read_text())
     if kind == "single":
         data["years"] = data["years"][-1:]
@@ -125,7 +128,7 @@ def test_stress_never_replaces_observed_history(tmp_path, kind):
         data["years"][0].update(period_start="2023-07-01", period_end="2024-06-30")
     else:
         data["years"][0]["gross_receipts"] = 0
-    base = saved_baseline(tmp_path, data)
+    base = saved_baseline(database_url, data)
     result = preview(base, scenario(revenue_change="-1"))
     assert result["baseline"]["assessment"]["historical_spread"] == base.assessment["historical_spread"]
     projected = result["scenarios"][0]
@@ -135,9 +138,9 @@ def test_stress_never_replaces_observed_history(tmp_path, kind):
         f for f in base.assessment["decision"]["factors"] if f["name"] == "k1_history")
 
 
-def test_retained_policy_and_raw_headroom_control_results(tmp_path):
+def test_retained_policy_and_raw_headroom_control_results(database_url):
     policy = replace(DEFAULT_POLICY, version="retained", commercial_min_dscr=3.2, commercial_min_uca_cash_flow=385000)
-    base = saved_baseline(tmp_path, policy=policy)
+    base = saved_baseline(database_url, policy=policy)
     result = preview(base)
     assert result["policy_snapshot"] == base.assessment["policy_snapshot"]
     projected = result["scenarios"][0]
@@ -152,13 +155,13 @@ def test_retained_policy_and_raw_headroom_control_results(tmp_path):
     assert projected["decision"] == base.assessment["decision"]
 
 
-def test_no_service_keeps_metrics_delta_and_headroom_unavailable(tmp_path):
+def test_no_service_keeps_metrics_delta_and_headroom_unavailable(database_url):
     data = json.loads((FIXTURES / "alpine_dated.json").read_text())
     data["guarantors"] = []
     data["proposed_loan"]["amount"] = 0
     data["existing_debt"] = dict(cpltd_annual=0, operating_lease_annual=0)
     data["years"][-1]["interest_expense"] = 0
-    result = preview(saved_baseline(tmp_path, data), scenario(revenue_change="-0.1"))
+    result = preview(saved_baseline(database_url, data), scenario(revenue_change="-0.1"))
     for row in result["scenarios"][0]["comparisons"]:
         if row["metric"] in ("dscr", "fccr", "global_dscr"):
             assert row["baseline_value"] is row["projected_value"] is row["delta"] is None
@@ -240,7 +243,7 @@ def test_trimmed_text_at_the_exact_limits_is_accepted(baseline):
 
 
 @pytest.mark.parametrize("kind", ["zero_principal", "zero_rate", "zero_targets", "fractional_bps", "full_reduction"])
-def test_supported_projection_edges_have_explicit_results(tmp_path, kind):
+def test_supported_projection_edges_have_explicit_results(database_url, kind):
     data = json.loads((FIXTURES / "alpine_dated.json").read_text())
     shocks = {}
     if kind == "zero_principal":
@@ -256,7 +259,7 @@ def test_supported_projection_edges_have_explicit_results(tmp_path, kind):
         shocks["proposed_rate_change_bps"] = "1.5"
     else:
         shocks["revenue_change"] = "-1"
-    projected = preview(saved_baseline(tmp_path, data), scenario(**shocks))["scenarios"][0]
+    projected = preview(saved_baseline(database_url, data), scenario(**shocks))["scenarios"][0]
     got = values(projected)
     if kind == "zero_principal":
         assert got["proposed_monthly_payment"] == got["proposed_annual_payment"] == 0
@@ -274,10 +277,10 @@ def test_supported_projection_edges_have_explicit_results(tmp_path, kind):
 
 
 @pytest.mark.parametrize("field", ["gross_receipts", "cogs", "operating_expense_excl_dna_interest_comp"])
-def test_signed_negative_target_remains_readable_but_cannot_be_stressed(tmp_path, field):
+def test_signed_negative_target_remains_readable_but_cannot_be_stressed(database_url, field):
     data = json.loads((FIXTURES / "alpine_dated.json").read_text())
     data["years"][-1][field] = -1
-    base = saved_baseline(tmp_path, data)
+    base = saved_baseline(database_url, data)
     with pytest.raises(CaseStoreError) as failure:
         preview(base)
     assert failure.value.status == 422 and failure.value.code == "scenario_baseline"
@@ -332,7 +335,7 @@ def test_replay_is_once_per_batch_and_unavailable_replay_cannot_preview(baseline
 
 @pytest.mark.parametrize("ratio", ["dscr", "fccr", "global_dscr"])
 @pytest.mark.parametrize("boundary", ["approval_equal", "below_approval", "decline_equal", "below_decline"])
-def test_raw_coverage_boundaries_cannot_be_hidden_by_display_rounding(tmp_path, ratio, boundary):
+def test_raw_coverage_boundaries_cannot_be_hidden_by_display_rounding(database_url, ratio, boundary):
     data = json.loads((FIXTURES / "alpine_dated.json").read_text())
     for year in data["years"]:
         for name in year:
@@ -347,7 +350,7 @@ def test_raw_coverage_boundaries_cannot_be_hidden_by_display_rounding(tmp_path, 
     if boundary in ("decline_equal", "below_decline"):
         change[f"commercial_decline_{ratio}"] = raw
     policy = replace(DEFAULT_POLICY, **change)
-    base = saved_baseline(tmp_path, data, policy=policy)
+    base = saved_baseline(database_url, data, policy=policy)
     assert wire_decimal(base.assessment["current_facts"][ratio]["raw_value"]) == raw
     projected = preview(base, scenario(revenue_change="-1e-12" if boundary == "below_decline" else "0"))["scenarios"][0]
     factor = next(f for f in projected["decision"]["factors"] if f["name"] == ratio)
@@ -365,13 +368,13 @@ def test_raw_coverage_boundaries_cannot_be_hidden_by_display_rounding(tmp_path, 
 
 
 @pytest.mark.parametrize("has_guarantor", [True, False])
-def test_projected_global_cash_flow_reuses_ownership_and_business_only_fallback(tmp_path, has_guarantor):
+def test_projected_global_cash_flow_reuses_ownership_and_business_only_fallback(database_url, has_guarantor):
     data = json.loads((FIXTURES / "alpine_dated.json").read_text())
     if has_guarantor:
         data["guarantors"][0]["ownership_percentage"] = .65
     else:
         data["guarantors"] = []
-    got = values(preview(saved_baseline(tmp_path, data), scenario(revenue_change="-0.1"))["scenarios"][0])
+    got = values(preview(saved_baseline(database_url, data), scenario(revenue_change="-0.1"))["scenarios"][0])
     assert got["global_business_ebitda"] == (136500 if has_guarantor else 210000)
     assert got["global_outside_income"] == (68000 if has_guarantor else 0)
     assert got["global_personal_debt"] == (39600 if has_guarantor else 0)
@@ -379,7 +382,7 @@ def test_projected_global_cash_flow_reuses_ownership_and_business_only_fallback(
     assert got["global_dscr"] == decimal_approx(expected, rel="1e-12")
 
 
-def test_comparison_overflow_example_is_rejected_before_accepting_out_of_range_baseline(tmp_path):
+def test_comparison_overflow_example_is_rejected_before_accepting_out_of_range_baseline(database_url):
     data = json.loads((FIXTURES / "alpine_dated.json").read_text())
     data["years"] = data["years"][-1:]
     data["years"][0].update(gross_receipts=6e307, cogs=0, operating_expense_excl_dna_interest_comp=1.2e308,
@@ -390,10 +393,10 @@ def test_comparison_overflow_example_is_rejected_before_accepting_out_of_range_b
     data["existing_debt"].update(cpltd_annual=1e308, operating_lease_annual=0)
     data["proposed_loan"].update(amount=0, annual_rate=0)
     with pytest.raises(ValueError, match="finite range"):
-        saved_baseline(tmp_path, data)
+        saved_baseline(database_url, data)
 
 
-def test_headroom_overflow_example_is_rejected_before_accepting_out_of_range_policy(tmp_path):
+def test_headroom_overflow_example_is_rejected_before_accepting_out_of_range_policy(database_url):
     data = json.loads((FIXTURES / "alpine_dated.json").read_text())
     data["years"] = data["years"][-1:]
     data["years"][0].update(gross_receipts=0, cogs=0, operating_expense_excl_dna_interest_comp=1.7e308,
@@ -405,7 +408,7 @@ def test_headroom_overflow_example_is_rejected_before_accepting_out_of_range_pol
     data["proposed_loan"].update(amount=0, annual_rate=0)
     with pytest.raises(ValueError, match="finite range"):
         policy = replace(DEFAULT_POLICY, commercial_min_dscr=1.7e308)
-        saved_baseline(tmp_path, data, policy)
+        saved_baseline(database_url, data, policy)
 
 
 @pytest.mark.parametrize("bps,rate", [("-1050", 0), ("8950", 1)])
@@ -416,10 +419,10 @@ def test_rate_endpoints_are_supported_without_clamping(baseline, bps, rate):
 
 
 @pytest.mark.parametrize("starting_revenue,shock", [(4_200_000, "-0.1"), (3_780_000, "0.1111111111111111")])
-def test_outcome_factor_and_reason_differences_reconcile_with_both_decisions(tmp_path, starting_revenue, shock):
+def test_outcome_factor_and_reason_differences_reconcile_with_both_decisions(database_url, starting_revenue, shock):
     data = json.loads((FIXTURES / "alpine_dated.json").read_text())
     data["years"][-1]["gross_receipts"] = starting_revenue
-    base = saved_baseline(tmp_path, data)
+    base = saved_baseline(database_url, data)
     projected = preview(base, scenario(revenue_change=shock))["scenarios"][0]
     before, after = base.assessment["decision"], projected["decision"]
     old_reasons, new_reasons = ({r["code"]: r for r in decision["reasons"]} for decision in (before, after))
@@ -436,7 +439,7 @@ def test_outcome_factor_and_reason_differences_reconcile_with_both_decisions(tmp
         assert change["changed"] == (change["baseline"] != change["projected"])
 
 
-def test_fingerprint_covers_normalized_command_and_saved_baseline_identity(baseline, tmp_path):
+def test_fingerprint_covers_normalized_command_and_saved_baseline_identity(baseline, database_url):
     from app.scenario_contracts import (
         SCENARIO_DEFINITION_VERSION,
         SCENARIO_SCHEMA_VERSION,
@@ -458,7 +461,7 @@ def test_fingerprint_covers_normalized_command_and_saved_baseline_identity(basel
     assert result["fingerprint"]["value"] == sha256(encoded).hexdigest()
     padded = {**item, "name": " " + item["name"] + " ", "rationale": " " + item["rationale"] + " "}
     assert preview(baseline, padded)["fingerprint"] == result["fingerprint"]
-    assert preview(saved_baseline(tmp_path), item)["fingerprint"] != result["fingerprint"]
+    assert preview(saved_baseline(database_url), item)["fingerprint"] != result["fingerprint"]
     assert preview(baseline, {**item, "rationale": "A different stated assumption"})["fingerprint"] != result["fingerprint"]
 
 

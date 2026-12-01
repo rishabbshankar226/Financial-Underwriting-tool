@@ -4,16 +4,19 @@ import json
 from pathlib import Path
 from uuid import uuid4
 
+import psycopg
 import pytest
-from api_client import AUTHORIZATION_ASGI_HEADER, TestClient
+from accounts import USER_A, USER_B, bearer
+from api_client import AUTHORIZATION_ASGI_HEADER, TEST_API_TOKEN, TestClient
+from app.case_routes import configured_store
+from app.cases import CaseStore
 from app.main import app
 
 ORIGIN = "http://localhost:5173"
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("SPREADLINE_CASE_DB", str(tmp_path / "cases.sqlite3"))
+def client(database_url):
     with TestClient(app) as instance:
         yield instance
 
@@ -184,9 +187,10 @@ def test_typed_case_openapi_has_strict_commands(client):
 
 
 def test_unconfigured_storage_preserves_stateless_assessment(client, command, monkeypatch):
-    monkeypatch.delenv("SPREADLINE_CASE_DB")
+    monkeypatch.delenv("SPREADLINE_DATABASE_URL")
     response = client.get("/cases", headers={"Origin": ORIGIN})
     assert response.status_code == 503 and response.json()["detail"]["code"] == "storage_not_configured"
+    assert "SPREADLINE_DATABASE_URL" in response.json()["detail"]["message"]
     assert response.headers["access-control-allow-origin"] == ORIGIN
     assert client.post("/commercial/assessment", json=command["input"]).status_code == 200
 
@@ -198,26 +202,62 @@ def test_invalid_identifiers_and_listing_parameters(client, path, status):
     assert client.get(path).status_code == status
 
 
-def test_busy_storage_returns_retry_after_and_cors(client, command, monkeypatch):
-    import os
-    import sqlite3
-
-    from app.case_routes import configured_store
-    from app.cases import CaseStore
+def test_busy_storage_returns_retry_after_and_cors(client, command, database_url, owner_database_url):
     create(client, command)
-    path = os.environ["SPREADLINE_CASE_DB"]
-    writer = sqlite3.connect(path, autocommit=True)
-    writer.execute("BEGIN IMMEDIATE")
-    app.dependency_overrides[configured_store] = lambda: CaseStore(path, timeout=0.02)
-    try:
-        response = client.post("/cases", json=command, headers={"Origin": ORIGIN, "Idempotency-Key": str(uuid4())})
-        assert response.status_code == 503 and response.json()["detail"]["code"] == "storage_busy"
-        assert response.headers["retry-after"] == "1"
-        assert response.headers["access-control-allow-origin"] == ORIGIN
-    finally:
-        app.dependency_overrides.pop(configured_store)
-        writer.execute("ROLLBACK")
-        writer.close()
+    operation = str(uuid4())
+    lock = f"{USER_A}:{operation}"
+    app.dependency_overrides[configured_store] = lambda: CaseStore(database_url, owner_id=USER_A, timeout=0.05)
+    with psycopg.connect(owner_database_url, autocommit=True) as holder:
+        # Another writer holds this Idempotency-Key's serialization lock.
+        holder.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (lock,))
+        try:
+            response = client.post("/cases", json=command, headers={"Origin": ORIGIN, "Idempotency-Key": operation})
+            assert response.status_code == 503 and response.json()["detail"]["code"] == "storage_busy"
+            assert response.headers["retry-after"] == "1"
+            assert response.headers["access-control-allow-origin"] == ORIGIN
+        finally:
+            app.dependency_overrides.pop(configured_store)
+            holder.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (lock,))
+    assert create(client, command, operation).headers["idempotency-replayed"] == "false"
+
+
+def test_other_accounts_cannot_see_or_change_a_case(client, command):
+    operation = str(uuid4())
+    first = create(client, command, operation)
+    case_id = first.json()["case_id"]
+    other = bearer(USER_B)
+
+    def attempts(target):
+        return {
+            "get": client.get(f"/cases/{target}", headers=other),
+            "revision": client.get(f"/cases/{target}/revisions/1", headers=other),
+            "history": client.get(f"/cases/{target}/revisions", headers=other),
+            "replay": client.post(f"/cases/{target}/revisions/1/replay", headers=other),
+            "edit": client.post(f"/cases/{target}/revisions",
+                                json={"field_path": "/proposed_loan/amount", "new_value": 600_000, "rationale": "Not mine"},
+                                headers={**other, "If-Match": first.headers["etag"], "Idempotency-Key": str(uuid4())}),
+        }
+    # A's case is indistinguishable from a case that never existed.
+    hidden, absent = attempts(case_id), attempts(uuid4())
+    for name, response in hidden.items():
+        assert response.status_code == 404, (name, response.text)
+        assert response.content == absent[name].content, name
+    # Revision-addressed routes report the missing revision, exactly as for an unknown case.
+    assert {name: response.json()["detail"]["code"] for name, response in hidden.items()} == {
+        "get": "case_not_found", "revision": "revision_not_found", "history": "case_not_found",
+        "replay": "revision_not_found", "edit": "case_not_found",
+    }
+    assert client.get("/cases", headers=other).json()["items"] == []
+    # An Idempotency-Key is scoped to its account: B's identical key creates B's own case.
+    own = client.post("/cases", json=command, headers={**other, "Idempotency-Key": operation})
+    assert own.status_code == 201, own.text
+    assert own.headers["idempotency-replayed"] == "false"
+    assert own.json()["case_id"] != case_id and own.json()["event"]["actor"] == USER_B
+    assert [row["case_id"] for row in client.get("/cases", headers=other).json()["items"]] == [own.json()["case_id"]]
+    retried = create(client, command, operation)
+    assert retried.headers["idempotency-replayed"] == "true" and retried.content == first.content
+    assert retried.json()["event"]["actor"] == USER_A
+    assert client.get(f'/cases/{own.json()["case_id"]}').status_code == 404
 
 
 def test_new_application_process_reads_history_and_original_retry(client, command):
@@ -229,14 +269,15 @@ def test_new_application_process_reads_history_and_original_retry(client, comman
     second = client.post(f"/cases/{case_id}/revisions", json={"field_path": "/proposed_loan/amount", "new_value": 600_000, "rationale": "Correct principal"},
                          headers={"Idempotency-Key": str(uuid4()), "If-Match": first.headers["etag"]})
     assert second.status_code == 201
-    # A separate interpreter imports a new app and opens only the persisted file.
+    # A separate interpreter imports a new app and reaches the same database through
+    # SPREADLINE_DATABASE_URL; it presents this process's token, signed by the configured key.
     script = '''
 import json, sys
 sys.path.insert(0, sys.argv[1])
 from api_client import TestClient
 from app.main import app
 data = json.load(sys.stdin)
-with TestClient(app) as client:
+with TestClient(app, headers={'Authorization': 'Bearer ' + data['token']}) as client:
     latest = client.get('/cases/' + data['case_id'])
     old = client.get('/cases/' + data['case_id'] + '/revisions/1')
     retry = client.post('/cases', json=data['command'], headers={'Idempotency-Key': data['operation']})
@@ -245,7 +286,8 @@ with TestClient(app) as client:
                       'etag': retry.headers['etag'], 'replayed': retry.headers['idempotency-replayed'],
                       'replay_status': replay.json()['status']}))
 '''
-    result = subprocess.run([sys.executable, "-c", script, str(Path(__file__).resolve().parent)], input=json.dumps({"case_id": case_id, "operation": first_operation, "command": command}),
+    result = subprocess.run([sys.executable, "-c", script, str(Path(__file__).resolve().parent)], input=json.dumps({"case_id": case_id, "operation": first_operation, "command": command,
+                                                                                        "token": TEST_API_TOKEN}),
                             cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     output = json.loads(result.stdout)

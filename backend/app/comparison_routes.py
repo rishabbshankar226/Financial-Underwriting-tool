@@ -53,7 +53,7 @@ def _retain(
     responses={
         400: {"description": "Malformed locator, missing/invalid/repeated operation UUID"},
         404: {"description": "Selected case or revision does not exist"},
-        409: {"description": "Baseline/review fingerprint/key conflict or explicit storage upgrade required"},
+        409: {"description": "Baseline/review fingerprint or Idempotency-Key conflict"},
         413: {"description": "Actual request stream exceeds 1,000,000 bytes"},
         422: {"description": "Invalid strict command/calculation or retained record exceeds 16 MiB"},
         503: {"description": "Storage unavailable, busy or failed schema/content verification"},

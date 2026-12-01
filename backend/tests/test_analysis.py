@@ -10,6 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from accounts import USER_A
 from app.analysis import analyze_commercial, outcome_conditions
 from app.assessment import assess_commercial
 from app.assessment_contracts import CommercialAssessmentRequest
@@ -343,9 +344,9 @@ def test_grid_cells_match_independent_stress_values():
     assert cell(grid, "-0.1", "200")["resulting_annual_rate"] == "0.125"
 
 
-def test_grid_cells_equal_saved_scenario_previews(tmp_path):
+def test_grid_cells_equal_saved_scenario_previews(database_url):
     command = CaseCreate.model_validate_json(json.dumps({"input": BASE, "rationale": "Synthetic baseline"}))
-    baseline = CaseStore(tmp_path / "cases.sqlite3").create(command, str(uuid4())).snapshot
+    baseline = CaseStore(database_url, owner_id=USER_A).create(command, str(uuid4())).snapshot
     grid = analyze()["sensitivity"]
     for batch in (grid["cells"][:10], grid["cells"][10:]):
         scenarios = [

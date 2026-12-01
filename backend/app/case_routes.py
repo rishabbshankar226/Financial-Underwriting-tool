@@ -1,6 +1,5 @@
-"""HTTP adapter. All SQLite work runs in worker threads with owned connections."""
+"""HTTP adapter. All Postgres work runs in worker threads with owned, owner-scoped connections."""
 
-import os
 import re
 from typing import Annotated
 
@@ -9,7 +8,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from .assessment_contracts import ContractModel
-from .authentication import authenticated_operator
+from .authentication import authenticated_user
 from .case_contracts import (
     REPLAY_HEADER,
     CaseCreate,
@@ -29,6 +28,7 @@ from .cases import (
     require_uuid,
     serialize_snapshot,
 )
+from .database import configured_database
 from .json_transport import install_contract_openapi, read_contract
 from .json_values import JsonObject
 
@@ -45,12 +45,7 @@ def owns_case_json(path: str) -> bool:
 
 
 def configured_store() -> CaseStore:
-    path = os.environ.get("SPREADLINE_CASE_DB", "").strip()
-    if not path:
-        raise CaseStoreError(
-            503, "storage_not_configured", "Set SPREADLINE_CASE_DB to enable local saved cases"
-        )
-    return CaseStore(path, actor=authenticated_operator())
+    return CaseStore(configured_database(), owner_id=authenticated_user())
 
 
 Store = Annotated[CaseStore, Depends(configured_store)]

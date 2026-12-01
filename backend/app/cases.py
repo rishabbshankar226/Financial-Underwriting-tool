@@ -1,4 +1,4 @@
-"""Local dated cases: immutable history, atomic writes, and original retry receipts."""
+"""Saved dated cases on Postgres: owner-scoped immutable history, atomic writes, original retry receipts."""
 
 from __future__ import annotations
 
@@ -6,16 +6,14 @@ import base64
 import os
 import platform
 import re
-import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from importlib.metadata import version
 from pathlib import Path
-from time import monotonic
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
 
 from pydantic import JsonValue, ValidationError
@@ -24,7 +22,7 @@ from .assessment import assess_commercial
 from .assessment_contracts import SCHEMA_VERSION as ASSESSMENT_SCHEMA_VERSION
 from .assessment_contracts import SERIALIZATION_VERSION as ASSESSMENT_SERIALIZATION_VERSION
 from .assessment_contracts import CommercialAssessment, CommercialAssessmentRequest
-from .authentication import DEMONSTRATION_ACTOR, valid_actor
+from .authentication import valid_actor
 from .case_contracts import (
     STORAGE_VERSION,
     CaseCreate,
@@ -38,11 +36,13 @@ from .case_contracts import (
     RevisionPage,
     RevisionSummary,
 )
+from .case_errors import CaseStoreError as CaseStoreError
 from .case_replay import replay_snapshot
-from .case_schema import SCHEMA_IDENTITY, SCHEMA_STATEMENTS, SCHEMA_VERSION, SCHEMAS, schema_objects
 from .config import DEFAULT_POLICY, PolicyConfig
-from .contract_errors import FieldErrors, validation_field_errors
+from .contract_errors import validation_field_errors
 from .core import CALCULATION_VERSION
+from .database import Connection, Database, database_for
+from .db_migrations import migrations
 from .finance import as_decimal, decimal_text
 from .ingestion import parse_structured
 from .json_values import JsonObject, canonical_json, json_array, json_integer, json_object, json_string
@@ -90,20 +90,23 @@ EDIT_FIELDS = {
 
 
 SUPPORTED_DEFINITION = (ASSESSMENT_SCHEMA_VERSION, CALCULATION_VERSION, ASSESSMENT_SERIALIZATION_VERSION)
+# Payload columns stay exact text (hashes and receipts compare bytes); listings read them as jsonb.
 SUMMARY_COLUMNS = """c.case_id,c.borrower_name,c.created_at,c.head_revision AS revision,
     c.head_run_id AS run_id,c.recorded_at,
-    json_extract(r.assessment_json,'$.schema_version') AS a_schema,
-    json_extract(r.assessment_json,'$.calculation_version') AS a_calculation,
-    json_extract(r.assessment_json,'$.serialization_version') AS a_serialization,
-    json_extract(r.assessment_json,'$.decision.outcome') AS a_outcome,
-    json_extract(r.assessment_json,'$.current_facts.dscr.reported_value') AS a_dscr,
-    json_type(r.assessment_json,'$.current_facts.dscr.reported_value') AS a_dscr_type,
-    json_extract(r.assessment_json,'$.normalized_input.proposed_loan.amount') AS a_amount,
-    json_type(r.assessment_json,'$.normalized_input.proposed_loan.amount') AS a_amount_type,
-    json_extract(r.assessment_json,'$.normalized_input.assessment_as_of') AS a_as_of"""
-SUPPORTED_RUN = """json_extract(r.assessment_json,'$.schema_version')=?
-    AND json_extract(r.assessment_json,'$.calculation_version')=?
-    AND json_extract(r.assessment_json,'$.serialization_version')=?"""
+    j.a #>> '{schema_version}' AS a_schema,
+    j.a #>> '{calculation_version}' AS a_calculation,
+    j.a #>> '{serialization_version}' AS a_serialization,
+    j.a #>> '{decision,outcome}' AS a_outcome,
+    j.a #>> '{current_facts,dscr,reported_value}' AS a_dscr,
+    jsonb_typeof(j.a #> '{current_facts,dscr,reported_value}') AS a_dscr_type,
+    j.a #>> '{normalized_input,proposed_loan,amount}' AS a_amount,
+    jsonb_typeof(j.a #> '{normalized_input,proposed_loan,amount}') AS a_amount_type,
+    j.a #>> '{normalized_input,assessment_as_of}' AS a_as_of"""
+SUPPORTED_RUN = """j.a #>> '{schema_version}'=%s
+    AND j.a #>> '{calculation_version}'=%s
+    AND j.a #>> '{serialization_version}'=%s"""
+SCHEMA_VERSION = len(migrations())
+Row = Mapping[str, Any]
 
 
 @dataclass(frozen=True)
@@ -148,12 +151,6 @@ def case_query(q: str | None = None, outcome: str | None = None, sort: str | Non
 
 def _like_pattern(text: str) -> str:
     return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-
-
-class CaseStoreError(Exception):
-    def __init__(self, status: int, code: str, message: str, *, errors: FieldErrors | None = None) -> None:
-        super().__init__(message)
-        self.status, self.code, self.errors = status, code, errors
 
 
 def _canonical(value: object) -> str:
@@ -205,189 +202,95 @@ class WriteReceipt:
     replayed: bool = False
 
 
-def recording_metadata() -> RecordingMetadata:
+def recording_metadata(database_version: str | None = None) -> RecordingMetadata:
     baseline = Path(__file__).resolve().parents[1] / "constraints-py312.txt"
     source = os.environ.get("SPREADLINE_BUILD_REVISION", "")
     source_revision = source.lower() if re.fullmatch(r"[0-9a-fA-F]{40}", source) else None
     return RecordingMetadata(
         python_version=platform.python_version(),
-        sqlite_version=sqlite3.sqlite_version,
-        packages={name: version(name) for name in ("fastapi", "pydantic", "starlette", "uvicorn")},
+        database_version=f"PostgreSQL {database_version or 'unknown'}",
+        packages={name: version(name) for name in ("fastapi", "psycopg", "pydantic", "starlette", "uvicorn")},
         dependency_baseline_sha256=sha256(baseline.read_bytes()).hexdigest(),
         source_revision=source_revision,
         source_status="build_reported" if source_revision else "development_unverified",
     )
 
 
-def _storage_error(exc: BaseException) -> CaseStoreError:
-    code = getattr(exc, "sqlite_errorcode", None)
-    if code is not None and code & 255 in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-        return CaseStoreError(503, "storage_busy", "Storage is busy; retry the identical operation")
-    return CaseStoreError(503, "storage_error", "Case storage failed; no write was accepted")
+def _count(connection: Connection, query: str, parameters: tuple[object, ...]) -> int:
+    row = connection.execute(query.encode(), parameters).fetchone()
+    return int(row["n"]) if row else 0
 
 
 class CaseStore:
-    """Each operation owns its connection; no connection crosses a worker thread."""
+    """Every operation is one owner-scoped Postgres transaction; no connection crosses a worker thread."""
 
     def __init__(
         self,
-        path: str | Path,
+        database: Database | str,
         *,
+        owner_id: str,
         timeout: float = 2.0,
         assessment_operation: AssessmentOperation = assess_commercial,
         policy_provider: Callable[[], PolicyConfig] = _default_policy,
         recording: RecordingMetadata | None = None,
-        initialize: bool = True,
-        actor: str = DEMONSTRATION_ACTOR,
     ) -> None:
-        if str(path) == ":memory:":
-            raise ValueError("Durable cases require an explicit file path")
-        self.path = Path(path).expanduser().resolve()
-        self.actor = valid_actor(actor)
+        self.database = database_for(database) if isinstance(database, str) else database
+        try:
+            owner = str(UUID(owner_id))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise ValueError("Case owner must be a UUID") from exc
+        if owner != owner_id:
+            raise ValueError("Case owner must be a canonical lowercase UUID")
+        self.owner_id = owner
+        # The recorded actor is the account that owns the write.
+        self.actor = valid_actor(owner)
         self.timeout = timeout
         self.assessment_operation = assessment_operation
         self.policy_provider = policy_provider
-        self.recording = recording or recording_metadata()
-        if initialize:
-            self._initialize()
-        else:
-            with self._db():
-                pass
+        self._recording = recording
 
-    def _connect(self, mode: Literal["ro", "rw", "rwc"]) -> sqlite3.Connection:
-        if mode == "rwc":
-            try:
-                descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            except FileExistsError:
-                pass
-            else:
-                os.close(descriptor)
-            mode = "rw"
-        connection = sqlite3.connect(
-            self.path.as_uri() + "?mode=" + mode, uri=True, timeout=self.timeout, autocommit=True
-        )
-        try:
-            connection.row_factory = sqlite3.Row
-            connection.execute("PRAGMA foreign_keys=ON")
-            if connection.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
-                raise CaseStoreError(503, "storage_schema", "Foreign-key enforcement is unavailable")
-            return connection
-        except BaseException:
-            connection.close()
-            raise
-
-    @staticmethod
-    def _check_schema(connection: sqlite3.Connection) -> int:
-        version_number = connection.execute("PRAGMA user_version").fetchone()[0]
-        if version_number not in SCHEMAS:
-            raise CaseStoreError(
-                503, "storage_schema", "Unsupported case database schema; file was not changed"
-            )
-        actual = {
-            (row["type"], row["name"]): " ".join(row["sql"].split())
-            for row in connection.execute(
-                "SELECT type,name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'"
-            )
-        }
-        if actual != schema_objects(version_number):
-            raise CaseStoreError(
-                503, "storage_schema", "Case schema identity does not match; file was not changed"
-            )
-        rows = connection.execute("SELECT identity,serialization_version FROM schema_metadata").fetchall()
-        if len(rows) != 1 or tuple(rows[0]) != (SCHEMAS[version_number][1], STORAGE_VERSION):
-            raise CaseStoreError(
-                503, "storage_schema", "Case schema metadata does not match; file was not changed"
-            )
-        return json_integer(version_number)
-
-    @staticmethod
-    def _rollback(connection: sqlite3.Connection) -> None:
-        if connection.in_transaction:
-            connection.execute("ROLLBACK")
+    @property
+    def recording(self) -> RecordingMetadata:
+        return self._recording or recording_metadata(self.database.server_version)
 
     @contextmanager
-    def _db(self, write: bool = False) -> Iterator[sqlite3.Connection]:
-        connection = None
-        try:
-            connection = self._connect("rw" if write else "ro")
-            connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            self._check_schema(connection)
+    def _db(self, write: bool = False) -> Iterator[Connection]:
+        with self.database.transaction(self.owner_id, write=write, lock_timeout=self.timeout) as connection:
             yield connection
-            connection.execute("COMMIT")
-        except BaseException as exc:
-            if connection is not None:
-                self._rollback(connection)
-            if isinstance(exc, (sqlite3.Error, OSError)):
-                raise _storage_error(exc) from exc
-            raise
-        finally:
-            if connection is not None:
-                connection.close()
-
-    def _initialize(self) -> None:
-        connection = None
-        try:
-            connection = self._connect("rwc")
-            connection.execute("BEGIN")
-            version_number = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version_number != 0:
-                self._check_schema(connection)
-                connection.execute("COMMIT")
-                return
-            if connection.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
-                raise CaseStoreError(
-                    503, "storage_schema", "Nonempty version-zero database is not a new case store"
-                )
-            connection.execute("COMMIT")
-            connection.execute("BEGIN IMMEDIATE")
-            # Another initializer may have committed while this connection waited.
-            if connection.execute("PRAGMA user_version").fetchone()[0] in SCHEMAS:
-                self._check_schema(connection)
-            else:
-                if (
-                    connection.execute("PRAGMA user_version").fetchone()[0] != 0
-                    or connection.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
-                ):
-                    raise CaseStoreError(503, "storage_schema", "Database changed during initialization")
-                for statement in SCHEMA_STATEMENTS:
-                    connection.execute(statement)
-                connection.execute(
-                    "INSERT INTO schema_metadata VALUES(1,?,?)", (SCHEMA_IDENTITY, STORAGE_VERSION)
-                )
-                connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-            connection.execute("COMMIT")
-        except BaseException as exc:
-            if connection is not None:
-                self._rollback(connection)
-            if isinstance(exc, (sqlite3.Error, OSError)):
-                raise _storage_error(exc) from exc
-            raise
-        finally:
-            if connection is not None:
-                connection.close()
 
     @staticmethod
-    def _snapshot(connection: sqlite3.Connection, case_id: str, revision: int | None = None) -> CaseSnapshot:
+    def _serialize_operation(connection: Connection, owner_id: str, operation_id: str) -> None:
+        """Concurrent writes that share one Idempotency-Key run one after another."""
+        connection.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"{owner_id}:{operation_id}",)
+        )
+
+    @staticmethod
+    def _snapshot(
+        connection: Connection, owner_id: str, case_id: str, revision: int | None = None
+    ) -> CaseSnapshot:
         selected_head = revision is None
         if revision is None:
             head = connection.execute(
-                "SELECT head_revision FROM cases WHERE case_id=?", (case_id,)
+                "SELECT head_revision FROM cases WHERE owner_id=%s AND case_id=%s", (owner_id, case_id)
             ).fetchone()
             if head is None:
                 raise CaseStoreError(404, "case_not_found", "Case not found")
-            revision = head[0]
+            revision = int(head["head_revision"])
         row = connection.execute(
-            """SELECT v.*, r.assessment_json,r.recording_json,r.payload_hash,e.event_json
-            FROM revisions v JOIN runs r ON r.run_id=v.run_id
-            JOIN events e ON e.case_id=v.case_id AND e.revision=v.revision
-            WHERE v.case_id=? AND v.revision=?""",
-            (case_id, revision),
+            """SELECT v.case_id,v.revision,v.parent_revision,v.run_id,v.recorded_at,v.input_json,v.input_hash,
+            r.assessment_json,r.recording_json,r.payload_hash,e.event_json
+            FROM revisions v JOIN runs r ON r.run_id=v.run_id AND r.owner_id=v.owner_id
+            JOIN events e ON e.case_id=v.case_id AND e.revision=v.revision AND e.owner_id=v.owner_id
+            WHERE v.owner_id=%s AND v.case_id=%s AND v.revision=%s""",
+            (owner_id, case_id, revision),
         ).fetchone()
         if row is None:
             if (
                 selected_head
                 or connection.execute(
-                    "SELECT 1 FROM revisions WHERE case_id=? AND revision=?", (case_id, revision)
+                    "SELECT 1 FROM revisions WHERE owner_id=%s AND case_id=%s AND revision=%s",
+                    (owner_id, case_id, revision),
                 ).fetchone()
             ):
                 raise CaseStoreError(503, "storage_integrity", "Stored revision is missing its run or event")
@@ -425,32 +328,32 @@ class CaseStore:
         if revision is not None and (type(revision) is not int or revision < 1):
             raise CaseStoreError(400, "invalid_revision", "Revision must be a positive integer")
         with self._db() as connection:
-            return self._snapshot(connection, case_id, revision)
+            return self._snapshot(connection, self.owner_id, case_id, revision)
 
     @staticmethod
     def _retry(
-        connection: sqlite3.Connection,
+        connection: Connection,
+        owner_id: str,
         operation_id: str,
         command_hash: str,
         *,
         comparison_write: bool = False,
         command_data: JsonObject | None = None,
     ) -> WriteReceipt | None:
-        if (
-            not comparison_write
-            and connection.execute("PRAGMA user_version").fetchone()[0] == 2
-            and connection.execute(
-                "SELECT 1 FROM scenario_comparison_operations WHERE operation_id=?", (operation_id,)
-            ).fetchone()
-        ):
+        if not comparison_write and connection.execute(
+            "SELECT 1 FROM scenario_comparison_operations WHERE owner_id=%s AND operation_id=%s",
+            (owner_id, operation_id),
+        ).fetchone():
             from .comparison_storage import original_operation
 
-            original_operation(connection, operation_id)
+            original_operation(connection, owner_id, operation_id)
             raise CaseStoreError(
                 409, "operation_conflict", "Successful operation ID belongs to a comparison write"
             )
         row = connection.execute(
-            "SELECT * FROM successful_operations WHERE operation_id=?", (operation_id,)
+            """SELECT operation_id,command_json,command_hash,case_id,revision,run_id,status,etag,receipt_json
+            FROM successful_operations WHERE owner_id=%s AND operation_id=%s""",
+            (owner_id, operation_id),
         ).fetchone()
         if row is None:
             return None
@@ -469,7 +372,7 @@ class CaseStore:
             raise CaseStoreError(
                 409, "operation_conflict", "Successful operation ID was reused with a different command"
             )
-        snapshot = CaseStore._snapshot(connection, row["case_id"], row["revision"])
+        snapshot = CaseStore._snapshot(connection, owner_id, row["case_id"], row["revision"])
         if (
             row["receipt_json"] != serialize_snapshot(snapshot)
             or row["etag"] != etag_for(snapshot)
@@ -522,11 +425,13 @@ class CaseStore:
 
     @staticmethod
     def _insert(
-        connection: sqlite3.Connection, snapshot: CaseSnapshot, operation_id: str, command: JsonObject
+        connection: Connection, owner_id: str, snapshot: CaseSnapshot, operation_id: str, command: JsonObject
     ) -> None:
         connection.execute(
-            "INSERT INTO runs VALUES(?,?,?,?,?,?)",
+            """INSERT INTO runs (owner_id,run_id,case_id,revision,assessment_json,recording_json,payload_hash)
+            VALUES (%s,%s,%s,%s,%s,%s,%s)""",
             (
+                owner_id,
                 snapshot.run_id,
                 snapshot.case_id,
                 snapshot.revision,
@@ -536,8 +441,11 @@ class CaseStore:
             ),
         )
         connection.execute(
-            "INSERT INTO revisions VALUES(?,?,?,?,?,?,?)",
+            """INSERT INTO revisions
+            (owner_id,case_id,revision,parent_revision,run_id,recorded_at,input_json,input_hash)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
             (
+                owner_id,
                 snapshot.case_id,
                 snapshot.revision,
                 snapshot.parent_revision,
@@ -548,8 +456,9 @@ class CaseStore:
             ),
         )
         connection.execute(
-            "INSERT INTO events VALUES(?,?,?,?)",
+            "INSERT INTO events (owner_id,case_id,revision,run_id,event_json) VALUES (%s,%s,%s,%s,%s)",
             (
+                owner_id,
                 snapshot.case_id,
                 snapshot.revision,
                 snapshot.run_id,
@@ -557,8 +466,11 @@ class CaseStore:
             ),
         )
         connection.execute(
-            "INSERT INTO successful_operations VALUES(?,?,?,?,?,?,?,?,?)",
+            """INSERT INTO successful_operations
+            (owner_id,operation_id,command_json,command_hash,case_id,revision,run_id,status,etag,receipt_json)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
             (
+                owner_id,
                 operation_id,
                 _canonical(command),
                 _hash(command),
@@ -575,7 +487,10 @@ class CaseStore:
         operation_id = require_uuid(operation_id, "Idempotency-Key")
         command_data: JsonObject = {"action": "create", "command": command.model_dump(mode="json")}
         with self._db(write=True) as connection:
-            retried = self._retry(connection, operation_id, _hash(command_data), command_data=command_data)
+            self._serialize_operation(connection, self.owner_id, operation_id)
+            retried = self._retry(
+                connection, self.owner_id, operation_id, _hash(command_data), command_data=command_data
+            )
             if retried:
                 return retried
             case_id = str(uuid4())
@@ -596,8 +511,10 @@ class CaseStore:
                 ),
             )
             connection.execute(
-                "INSERT INTO cases VALUES(?,?,?,?,?,?)",
+                """INSERT INTO cases (owner_id,case_id,created_at,head_revision,head_run_id,borrower_name,recorded_at)
+                VALUES (%s,%s,%s,%s,%s,%s,%s)""",
                 (
+                    self.owner_id,
                     case_id,
                     snapshot.recorded_at,
                     1,
@@ -606,7 +523,7 @@ class CaseStore:
                     snapshot.recorded_at,
                 ),
             )
-            self._insert(connection, snapshot, operation_id, command_data)
+            self._insert(connection, self.owner_id, snapshot, operation_id, command_data)
             return WriteReceipt(snapshot, etag_for(snapshot))
 
     @staticmethod
@@ -732,10 +649,17 @@ class CaseStore:
             action="edit", case_id=case_id, expected_etag=expected_etag, command=normalized_command
         )
         with self._db(write=True) as connection:
-            retried = self._retry(connection, operation_id, _hash(command_data), command_data=command_data)
+            self._serialize_operation(connection, self.owner_id, operation_id)
+            retried = self._retry(
+                connection, self.owner_id, operation_id, _hash(command_data), command_data=command_data
+            )
             if retried:
                 return retried
-            base = self._snapshot(connection, case_id)
+            # Concurrent edits of one case queue here; the loser then sees a stale ETag.
+            connection.execute(
+                "SELECT 1 FROM cases WHERE owner_id=%s AND case_id=%s FOR UPDATE", (self.owner_id, case_id)
+            )
+            base = self._snapshot(connection, self.owner_id, case_id)
             if expected_etag != etag_for(base):
                 raise CaseStoreError(
                     412, "stale_revision", "Case changed; read the current revision before editing"
@@ -748,11 +672,11 @@ class CaseStore:
                 parent_revision=base.revision,
                 event_fields=event_fields,
             )
-            self._insert(connection, snapshot, operation_id, command_data)
+            self._insert(connection, self.owner_id, snapshot, operation_id, command_data)
             changed = connection.execute(
-                """UPDATE cases SET head_revision=?,head_run_id=?,recorded_at=?
-                WHERE case_id=? AND head_revision=?""",
-                (snapshot.revision, snapshot.run_id, snapshot.recorded_at, case_id, base.revision),
+                """UPDATE cases SET head_revision=%s,head_run_id=%s,recorded_at=%s
+                WHERE owner_id=%s AND case_id=%s AND head_revision=%s""",
+                (snapshot.revision, snapshot.run_id, snapshot.recorded_at, self.owner_id, case_id, base.revision),
             )
             if changed.rowcount != 1:
                 raise CaseStoreError(412, "stale_revision", "Case changed before commit")
@@ -835,11 +759,11 @@ class CaseStore:
         return data
 
     @staticmethod
-    def _summary(row: sqlite3.Row) -> CaseSummary:
+    def _summary(row: Row) -> CaseSummary:
         values = {key: row[key] for key in ("case_id", "borrower_name", "created_at", "revision", "run_id", "recorded_at")}
         supported = (row["a_schema"], row["a_calculation"], row["a_serialization"]) == SUPPORTED_DEFINITION
         try:
-            if supported and (row["a_dscr_type"] not in ("text", "null") or row["a_amount_type"] != "text"):
+            if supported and (row["a_dscr_type"] not in ("string", "null") or row["a_amount_type"] != "string"):
                 raise ValueError("Stored summary values must be decimal strings")
             return CaseSummary.model_validate(
                 {
@@ -858,8 +782,8 @@ class CaseStore:
         self._page_limit(limit)
         query = query or CaseQuery()
         key = "created_at" if query.sort == "created" else "recorded_at"
-        clauses: list[str] = []
-        parameters: list[str | int] = []
+        clauses: list[str] = ["c.owner_id=%s"]
+        parameters: list[str | int] = [self.owner_id]
         if after is not None:
             if query.legacy:
                 cursor = self._read_cursor(after, "cases")
@@ -867,18 +791,21 @@ class CaseStore:
             else:
                 cursor = self._read_listing_cursor(after, query)
                 parameters += [json_string(cursor["key"]), json_string(cursor["case_id"])]
-            clauses.append(f"(c.{key},c.case_id)<(?,?)")
+            clauses.append(f"(c.{key},c.case_id)<(%s,%s)")
         if query.q is not None:
-            clauses.append("c.borrower_name LIKE ? ESCAPE '\\'")
+            # ILIKE folds case beyond ASCII, unlike the earlier SQLite LIKE.
+            clauses.append("c.borrower_name ILIKE %s ESCAPE '\\'")
             parameters.append(_like_pattern(query.q))
         if query.outcome is not None:
-            clauses.append(f"{SUPPORTED_RUN} AND json_extract(r.assessment_json,'$.decision.outcome')=?")
+            clauses.append(f"{SUPPORTED_RUN} AND j.a #>> '{{decision,outcome}}'=%s")
             parameters += [*SUPPORTED_DEFINITION, query.outcome]
-        where = "WHERE " + " AND ".join(clauses) if clauses else ""
+        where = "WHERE " + " AND ".join(clauses)
         with self._db() as connection:
             rows = connection.execute(
-                f"""SELECT {SUMMARY_COLUMNS} FROM cases c JOIN runs r ON r.run_id=c.head_run_id {where}
-                ORDER BY c.{key} DESC,c.case_id DESC LIMIT ?""",
+                f"""SELECT {SUMMARY_COLUMNS} FROM cases c
+                JOIN runs r ON r.run_id=c.head_run_id AND r.owner_id=c.owner_id
+                CROSS JOIN LATERAL (SELECT r.assessment_json::jsonb AS a) j {where}
+                ORDER BY c.{key} DESC,c.case_id DESC LIMIT %s""",
                 [*parameters, limit + 1],
             ).fetchall()
             items = [self._summary(row) for row in rows[:limit]]
@@ -904,16 +831,22 @@ class CaseStore:
         self._page_limit(limit)
         cursor = self._read_cursor(after, "revisions", case_id) if after is not None else None
         with self._db() as connection:
-            if connection.execute("SELECT 1 FROM cases WHERE case_id=?", (case_id,)).fetchone() is None:
+            if (
+                connection.execute(
+                    "SELECT 1 FROM cases WHERE owner_id=%s AND case_id=%s", (self.owner_id, case_id)
+                ).fetchone()
+                is None
+            ):
                 raise CaseStoreError(404, "case_not_found", "Case not found")
             bound = cursor["revision"] if cursor else 2**63 - 1
             rows = connection.execute(
-                "SELECT revision FROM revisions WHERE case_id=? AND revision<? ORDER BY revision DESC LIMIT ?",
-                (case_id, bound, limit + 1),
+                """SELECT revision FROM revisions WHERE owner_id=%s AND case_id=%s AND revision<%s
+                ORDER BY revision DESC LIMIT %s""",
+                (self.owner_id, case_id, bound, limit + 1),
             ).fetchall()
             items = []
             for row in rows[:limit]:
-                snapshot = self._snapshot(connection, case_id, row["revision"])
+                snapshot = self._snapshot(connection, self.owner_id, case_id, row["revision"])
                 items.append(
                     RevisionSummary(
                         case_id=case_id,
@@ -944,6 +877,7 @@ class CaseStore:
             raise CaseStoreError(400, "invalid_revision", "Revision must be a supported positive integer")
         operation_id = require_uuid(operation_id, "Idempotency-Key")
         with self._db(write=True) as connection:
+            self._serialize_operation(connection, self.owner_id, operation_id)
             return retain(self, connection, case_id, revision, command, operation_id)
 
     def get_comparison(self, case_id: str, comparison_id: str) -> ComparisonRecord:
@@ -952,7 +886,7 @@ class CaseStore:
         case_id = require_uuid(case_id)
         comparison_id = require_uuid(comparison_id, "Comparison ID")
         with self._db() as connection:
-            return get(connection, case_id, comparison_id)
+            return get(connection, self.owner_id, case_id, comparison_id)
 
     def list_comparisons(self, case_id: str, limit: int = 25, after: str | None = None) -> ComparisonPage:
         from .comparison_storage import list_page
@@ -963,21 +897,20 @@ class CaseStore:
             return list_page(self, connection, case_id, limit, after)
 
     def verify(self) -> dict[str, int]:
+        """Re-derive this owner's whole history: hashes, links, receipts and every edit."""
         with self._db() as connection:
-            return self._verify(connection)
+            return self._verify(connection, self.owner_id)
 
-    def _verify(self, connection: sqlite3.Connection) -> dict[str, int]:
-        if (
-            connection.execute("PRAGMA integrity_check").fetchall()[0][0] != "ok"
-            or connection.execute("PRAGMA foreign_key_check").fetchone() is not None
-        ):
-            raise CaseStoreError(503, "storage_integrity", "Database integrity/foreign-key check failed")
-        cases = connection.execute("SELECT * FROM cases").fetchall()
+    def _verify(self, connection: Connection, owner_id: str) -> dict[str, int]:
+        cases = connection.execute(
+            "SELECT case_id,head_run_id,borrower_name,recorded_at,created_at FROM cases WHERE owner_id=%s",
+            (owner_id,),
+        ).fetchall()
         revisions = connection.execute(
-            "SELECT case_id,revision FROM revisions ORDER BY case_id,revision"
+            "SELECT case_id,revision FROM revisions WHERE owner_id=%s ORDER BY case_id,revision", (owner_id,)
         ).fetchall()
         totals = {
-            table: connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+            table: _count(connection, f"SELECT count(*) AS n FROM {table} WHERE owner_id=%s", (owner_id,))
             for table in ("revisions", "runs", "events", "successful_operations")
         }
         if len(set(totals.values())) != 1:
@@ -985,14 +918,16 @@ class CaseStore:
                 503, "storage_integrity", "Each revision must have one run, event, and receipt"
             )
         for row in revisions:
-            snapshot = self._snapshot(connection, row["case_id"], row["revision"])
+            snapshot = self._snapshot(connection, owner_id, row["case_id"], row["revision"])
             op = connection.execute(
-                "SELECT * FROM successful_operations WHERE case_id=? AND revision=?", tuple(row)
+                """SELECT operation_id,command_json,command_hash FROM successful_operations
+                WHERE owner_id=%s AND case_id=%s AND revision=%s""",
+                (owner_id, row["case_id"], row["revision"]),
             ).fetchone()
             if op is None:
                 raise CaseStoreError(503, "storage_integrity", "Missing successful operation")
             require_uuid(op["operation_id"], "Stored operation ID")
-            self._retry(connection, op["operation_id"], op["command_hash"])
+            self._retry(connection, owner_id, op["operation_id"], op["command_hash"])
             command = _decode(op["command_json"])
             if snapshot.revision == 1:
                 valid = (
@@ -1010,7 +945,7 @@ class CaseStore:
                     and snapshot.event.after is None
                 )
             else:
-                parent = self._snapshot(connection, snapshot.case_id, snapshot.parent_revision)
+                parent = self._snapshot(connection, owner_id, snapshot.case_id, snapshot.parent_revision)
                 try:
                     stored_edit = json_object(command["command"])
                     CaseEdit.model_validate_json(_canonical(stored_edit))
@@ -1043,11 +978,13 @@ class CaseStore:
                     503, "storage_integrity", "Stored command/event does not explain its revision"
                 )
         for case in cases:
-            head = self._snapshot(connection, case["case_id"])
-            count = connection.execute(
-                "SELECT count(*) FROM revisions WHERE case_id=?", (case["case_id"],)
-            ).fetchone()[0]
-            first = self._snapshot(connection, case["case_id"], 1)
+            head = self._snapshot(connection, owner_id, case["case_id"])
+            count = _count(
+                connection,
+                "SELECT count(*) AS n FROM revisions WHERE owner_id=%s AND case_id=%s",
+                (owner_id, case["case_id"]),
+            )
+            first = self._snapshot(connection, owner_id, case["case_id"], 1)
             if (
                 count != head.revision
                 or case["head_run_id"] != head.run_id
@@ -1058,64 +995,7 @@ class CaseStore:
                 raise CaseStoreError(
                     503, "storage_integrity", "Case head or revision sequence failed verification"
                 )
-        version_number = self._check_schema(connection)
-        if version_number == 2:
-            from .comparison_storage import verify
+        from .comparison_storage import verify
 
-            totals.update(verify(connection))
-        return {"schema_version": version_number, "cases": len(cases), **totals}
-
-    def backup(self, destination: str | Path) -> dict[str, int]:
-        return self._backup(destination)
-
-    def _backup(self, destination: str | Path, *, copy_timeout: float | None = None) -> dict[str, int]:
-        """Copy a committed snapshot into a fresh file, verify it, preserve source."""
-        self.verify()
-        # O_EXCL must see an existing leaf symlink, including a dangling one.
-        destination_path = Path(destination).expanduser().absolute()
-        created = False
-        source = target = None
-        try:
-            descriptor = os.open(destination_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            created = True
-            os.close(descriptor)
-            source = self._connect("ro")
-            target = sqlite3.connect(destination_path, autocommit=True, timeout=self.timeout)
-            deadline = monotonic() + self.timeout
-            copy_deadline = monotonic() + copy_timeout if copy_timeout is not None else None
-
-            def progress(status: int, remaining: int, total: int) -> None:
-                if copy_deadline is not None and monotonic() > copy_deadline:
-                    raise CaseStoreError(
-                        503,
-                        "copy_timeout",
-                        "Database copy exceeded its deadline; retry to a fresh destination",
-                    )
-                if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and monotonic() > deadline:
-                    raise CaseStoreError(503, "storage_busy", "Backup is busy; retry to a fresh destination")
-
-            source.backup(target, pages=128, progress=progress, sleep=0.05)
-            target.close()
-            target = None
-            result = CaseStore(destination_path, initialize=False).verify()
-            return result
-        except BaseException as exc:
-            if target is not None:
-                target.close()
-                target = None
-            if created:
-                destination_path.unlink(missing_ok=True)
-            if isinstance(exc, FileExistsError):
-                raise CaseStoreError(400, "destination_exists", "Destination must be a new file") from exc
-            if isinstance(exc, (OSError, sqlite3.Error)):
-                raise _storage_error(exc) from exc
-            raise
-        finally:
-            if source is not None:
-                source.close()
-            if target is not None:
-                target.close()
-
-    @classmethod
-    def restore(cls, source: str | Path, destination: str | Path) -> dict[str, int]:
-        return cls(source, initialize=False).backup(destination)
+        totals.update(verify(connection, owner_id))
+        return {"schema_version": SCHEMA_VERSION, "cases": len(cases), **totals}

@@ -77,13 +77,27 @@ class CaseEvent(ContractModel):
     _actor = field_validator("actor")(valid_actor)
 
 
+def _absent(value: object) -> bool:
+    return value is None
+
+
 class RecordingMetadata(ContractModel):
+    """Exactly one storage engine is recorded. Records written to SQLite keep `sqlite_version`;
+    Postgres records carry `database_version`. The absent key is omitted, so archived bytes are unchanged."""
+
     python_version: str
-    sqlite_version: str
+    sqlite_version: str | None = Field(default=None, exclude_if=_absent)
+    database_version: str | None = Field(default=None, exclude_if=_absent)
     packages: dict[str, str]
     dependency_baseline_sha256: str
     source_revision: str | None
     source_status: Literal["build_reported", "development_unverified"]
+
+    @model_validator(mode="after")
+    def one_engine(self) -> Self:
+        if (self.sqlite_version is None) == (self.database_version is None):
+            raise ValueError("Recording metadata names exactly one storage engine version")
+        return self
 
 
 class CaseSnapshot(ContractModel):

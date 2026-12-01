@@ -1,6 +1,5 @@
-"""Durable case guarantees use real files and independently owned connections."""
+"""Durable case guarantees on real Postgres with independently owned connections."""
 import json
-import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from decimal import Decimal
@@ -8,12 +7,17 @@ from pathlib import Path
 from threading import Barrier
 from uuid import uuid4
 
+import psycopg
 import pytest
+from accounts import USER_A, USER_B
 from app.assessment import assess_commercial
 from app.case_contracts import CaseCreate, CaseEdit
 from app.cases import CaseStore, CaseStoreError
 from app.config import DEFAULT_POLICY
+from app.database import close_all
 from financial_assertions import wire_decimal
+
+TABLES = ("cases", "revisions", "runs", "events", "successful_operations")
 
 
 @pytest.fixture
@@ -23,24 +27,45 @@ def command():
 
 
 @pytest.fixture
-def store(tmp_path):
-    return CaseStore(tmp_path / "cases.sqlite3")
+def store(database_url):
+    return CaseStore(database_url, owner_id=USER_A)
+
+
+@pytest.fixture
+def owner(owner_database_url):
+    """Superuser connection to the same database: raw reads, locks and offline-corruption simulation."""
+    with psycopg.connect(owner_database_url, autocommit=True) as connection:
+        connection.execute("SET search_path = spreadline")
+        yield connection
 
 
 def edit(value=4_300_000, path="/years/1/gross_receipts", rationale="Correct supplied amount"):
     return CaseEdit(field_path=path, new_value=value, rationale=rationale)
 
 
-def counts(path):
-    with sqlite3.connect(path) as connection:
-        return {table: connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
-                for table in ("cases", "revisions", "runs", "events", "successful_operations")}
+def counts(owner):
+    return {table: owner.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in TABLES}
 
 
-def test_restart_preserves_original_and_edited_snapshots(store, command):
+def restart(store, **kwargs):
+    """A new process: fresh pools and a fresh schema check."""
+    close_all()
+    return CaseStore(store.database.url, owner_id=store.owner_id, **kwargs)
+
+
+def corrupt(owner, statement, values=()):
+    # Simulate an offline edit by a database superuser; triggers are bypassed only for this statement.
+    owner.execute("SET session_replication_role = replica")
+    try:
+        owner.execute(statement, values)
+    finally:
+        owner.execute("SET session_replication_role = origin")
+
+
+def test_restart_preserves_original_and_edited_snapshots(store, command, owner):
     first = store.create(command, str(uuid4()))
     second = store.edit(first.snapshot.case_id, edit(), first.etag, str(uuid4()))
-    restarted = CaseStore(store.path)
+    restarted = restart(store)
     assert restarted.get(first.snapshot.case_id).model_dump(mode="json") == second.snapshot.model_dump(mode="json")
     assert restarted.get(first.snapshot.case_id, 1).model_dump(mode="json") == first.snapshot.model_dump(mode="json")
     assert first.snapshot.assessment == assess_commercial(command.input).model_dump(mode="json")
@@ -52,16 +77,17 @@ def test_restart_preserves_original_and_edited_snapshots(store, command):
     assert event.context.period_start == "2025-01-01"
     assert event.context.period_end == "2025-12-31"
     assert event.context.assessment_as_of == "2026-10-06"
-    assert event.actor == "prototype-demo-unverified"
+    assert event.actor == USER_A
     assert event.rationale == "Correct supplied amount"
-    assert counts(store.path) == {"cases": 1, "revisions": 2, "runs": 2, "events": 2, "successful_operations": 2}
+    assert counts(owner) == {"cases": 1, "revisions": 2, "runs": 2, "events": 2, "successful_operations": 2}
+    assert {row[0] for row in owner.execute("SELECT DISTINCT owner_id::text FROM revisions")} == {USER_A}
 
 
-def test_lost_response_returns_original_receipt_after_head_and_policy_change(store, command):
+def test_lost_response_returns_original_receipt_after_head_and_policy_change(store, command, owner):
     operation = str(uuid4())
     first = store.create(command, operation)
     changed = store.edit(first.snapshot.case_id, edit(), first.etag, str(uuid4()))
-    restarted = CaseStore(store.path, policy_provider=lambda: replace(DEFAULT_POLICY, version="later", commercial_min_dscr=4))
+    restarted = restart(store, policy_provider=lambda: replace(DEFAULT_POLICY, version="later", commercial_min_dscr=4))
     retried = restarted.create(command, operation)
     assert retried.replayed and retried.status == first.status == 201
     assert retried.etag == first.etag
@@ -73,14 +99,14 @@ def test_lost_response_returns_original_receipt_after_head_and_policy_change(sto
     retried_edit = restarted.edit(first.snapshot.case_id, edit(4_400_000), changed.etag, edit_operation)
     assert retried_edit.replayed and retried_edit.etag == original_edit.etag
     assert retried_edit.snapshot.model_dump(mode="json") == original_edit.snapshot.model_dump(mode="json")
-    assert counts(store.path)["revisions"] == 4
+    assert counts(owner)["revisions"] == 4
 
 
-def test_competing_connections_accept_exactly_one_edit(store, command):
+def test_competing_connections_accept_exactly_one_edit(store, command, owner):
     first = store.create(command, str(uuid4()))
     barrier = Barrier(2)
     def compete(value):
-        independent = CaseStore(store.path)
+        independent = CaseStore(store.database.url, owner_id=USER_A)
         barrier.wait(timeout=5)
         try:
             return independent.edit(first.snapshot.case_id, edit(value), first.etag, str(uuid4()))
@@ -93,15 +119,15 @@ def test_competing_connections_accept_exactly_one_edit(store, command):
     assert len(accepted) == len(rejected) == 1
     assert rejected[0].status == 412
     assert store.get(first.snapshot.case_id).model_dump(mode="json") == accepted[0].snapshot.model_dump(mode="json")
-    assert counts(store.path)["revisions"] == 2
+    assert counts(owner)["revisions"] == 2
 
 
 @pytest.mark.parametrize("kind", ["create", "edit"])
-def test_simultaneous_identical_operations_create_one_revision(store, command, kind):
+def test_simultaneous_identical_operations_create_one_revision(store, command, owner, kind):
     first = store.create(command, str(uuid4())) if kind == "edit" else None
     operation, barrier = str(uuid4()), Barrier(2)
     def submit(_):
-        independent = CaseStore(store.path)
+        independent = CaseStore(store.database.url, owner_id=USER_A)
         barrier.wait(timeout=5)
         if first:
             return independent.edit(first.snapshot.case_id, edit(), first.etag, operation)
@@ -110,11 +136,11 @@ def test_simultaneous_identical_operations_create_one_revision(store, command, k
         a, b = list(executor.map(submit, range(2)))
     assert a.snapshot.model_dump(mode="json") == b.snapshot.model_dump(mode="json") and a.etag == b.etag
     assert sorted([a.replayed, b.replayed]) == [False, True]
-    assert counts(store.path)["revisions"] == (2 if first else 1)
+    assert counts(owner)["revisions"] == (2 if first else 1)
 
 
 @pytest.mark.parametrize("change", ["value", "rationale", "etag", "case", "action"])
-def test_reusing_successful_operation_with_changed_command_conflicts(store, command, change):
+def test_reusing_successful_operation_with_changed_command_conflicts(store, command, owner, change):
     first = store.create(command, str(uuid4()))
     operation = str(uuid4())
     accepted = store.edit(first.snapshot.case_id, edit(), first.etag, operation)
@@ -127,7 +153,7 @@ def test_reusing_successful_operation_with_changed_command_conflicts(store, comm
                             rationale="Changed reason" if change == "rationale" else "Correct supplied amount"),
                        accepted.etag if change == "etag" else first.etag, operation)
     assert error.value.status == 409
-    assert counts(store.path)["revisions"] == 2
+    assert counts(owner)["revisions"] == 2
 
 
 @pytest.mark.parametrize("path,value", [
@@ -135,93 +161,77 @@ def test_reusing_successful_operation_with_changed_command_conflicts(store, comm
     ("/years/99/gross_receipts", 1), ("/proposed_loan/term_months", 12.5),
     ("/proposed_loan/annual_rate", 1.1), ("/guarantors/0/ownership_percentage", -1),
 ])
-def test_failed_edit_has_no_records_or_reserved_operation(store, command, path, value):
+def test_failed_edit_has_no_records_or_reserved_operation(store, command, owner, path, value):
     first = store.create(command, str(uuid4()))
     operation = str(uuid4())
-    before = counts(store.path)
+    before = counts(owner)
     with pytest.raises((CaseStoreError, ValueError)):
         store.edit(first.snapshot.case_id, edit(value, path), first.etag, operation)
-    assert counts(store.path) == before
+    assert counts(owner) == before
     assert store.get(first.snapshot.case_id).model_dump(mode="json") == first.snapshot.model_dump(mode="json")
     assert store.edit(first.snapshot.case_id, edit(), first.etag, operation).snapshot.revision == 2
+
+
+def inject_failure(owner, table, event):
+    owner.execute(
+        "CREATE FUNCTION spreadline.injected_failure() RETURNS trigger LANGUAGE plpgsql AS "
+        "$$ BEGIN RAISE EXCEPTION 'injected failure'; END $$"
+    )
+    owner.execute(
+        f"CREATE TRIGGER injected_failure BEFORE {event} ON {table} "
+        "FOR EACH ROW EXECUTE FUNCTION spreadline.injected_failure()"
+    )
 
 
 @pytest.mark.parametrize("table", ["runs", "revisions", "events", "successful_operations", "cases"])
-def test_insert_or_head_failure_rolls_back_every_record(store, command, table, monkeypatch):
+def test_insert_or_head_failure_rolls_back_every_record(store, command, owner, table):
     first = store.create(command, str(uuid4()))
-    original_connect, reached = store._connect, []
-    def failing_connect(mode):
-        connection = original_connect(mode)
-        if mode == "rw":
-            def authorize(action, name, column, database, trigger):
-                if name == table and action == (sqlite3.SQLITE_UPDATE if table == "cases" else sqlite3.SQLITE_INSERT):
-                    reached.append(table)
-                    return sqlite3.SQLITE_DENY
-                return sqlite3.SQLITE_OK
-            connection.set_authorizer(authorize)
-        return connection
-    monkeypatch.setattr(store, "_connect", failing_connect)
-    before = counts(store.path)
+    inject_failure(owner, table, "UPDATE" if table == "cases" else "INSERT")
+    before = counts(owner)
     with pytest.raises(CaseStoreError) as error:
         store.edit(first.snapshot.case_id, edit(), first.etag, str(uuid4()))
-    assert reached == [table] and error.value.code == "storage_error"
-    assert counts(store.path) == before
+    assert error.value.code == "storage_error"
+    assert counts(owner) == before
     assert store.get(first.snapshot.case_id).model_dump(mode="json") == first.snapshot.model_dump(mode="json")
 
 
-def test_busy_commit_rolls_back_and_allows_same_operation_retry(store, command):
+def test_locked_case_is_busy_rolls_back_and_allows_same_operation_retry(store, command, owner):
     first = store.create(command, str(uuid4()))
-    reader = sqlite3.connect(store.path, autocommit=True)
-    reader.execute("BEGIN")
-    reader.execute("SELECT * FROM cases").fetchall()  # Shared lock permits BEGIN IMMEDIATE, blocks COMMIT.
     operation = str(uuid4())
-    before = counts(store.path)
-    try:
+    before = counts(owner)
+    with owner.transaction():
+        owner.execute("SELECT 1 FROM cases WHERE case_id=%s FOR UPDATE", (first.snapshot.case_id,))
         with pytest.raises(CaseStoreError) as error:
-            CaseStore(store.path, timeout=0.02).edit(first.snapshot.case_id, edit(), first.etag, operation)
+            CaseStore(store.database, owner_id=USER_A, timeout=0.05).edit(
+                first.snapshot.case_id, edit(), first.etag, operation
+            )
         assert error.value.status == 503 and error.value.code == "storage_busy"
-    finally:
-        reader.execute("ROLLBACK")
-        reader.close()
-    assert counts(store.path) == before
+    assert counts(owner) == before
     assert store.edit(first.snapshot.case_id, edit(), first.etag, operation).snapshot.revision == 2
 
 
-def test_busy_begin_is_bounded_and_creates_no_reserved_operation(store, command):
-    writer = sqlite3.connect(store.path, autocommit=True)
-    writer.execute("BEGIN IMMEDIATE")
+def test_busy_operation_is_bounded_and_creates_no_reserved_operation(store, command, owner):
     operation = str(uuid4())
+    owner.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (f"{USER_A}:{operation}",))
     try:
         with pytest.raises(CaseStoreError) as error:
-            CaseStore(store.path, timeout=0.02).create(command, operation)
+            CaseStore(store.database, owner_id=USER_A, timeout=0.05).create(command, operation)
         assert error.value.status == 503 and error.value.code == "storage_busy"
     finally:
-        writer.execute("ROLLBACK")
-        writer.close()
-    assert counts(store.path)["revisions"] == 0
+        owner.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (f"{USER_A}:{operation}",))
+    assert counts(owner)["revisions"] == 0
     assert store.create(command, operation).snapshot.revision == 1
 
 
-def test_creation_failure_rolls_back_case_and_all_history(store, command, monkeypatch):
-    original_connect, reached = store._connect, []
-    def failing_connect(mode):
-        connection = original_connect(mode)
-        if mode == "rw":
-            def authorize(action, name, *args):
-                if action == sqlite3.SQLITE_INSERT and name == "successful_operations":
-                    reached.append(name)
-                    return sqlite3.SQLITE_DENY
-                return sqlite3.SQLITE_OK
-            connection.set_authorizer(authorize)
-        return connection
-    monkeypatch.setattr(store, "_connect", failing_connect)
+def test_creation_failure_rolls_back_case_and_all_history(store, command, owner):
+    inject_failure(owner, "successful_operations", "INSERT")
     with pytest.raises(CaseStoreError) as error:
         store.create(command, str(uuid4()))
-    assert error.value.code == "storage_error" and reached
-    assert all(count == 0 for count in counts(store.path).values())
+    assert error.value.code == "storage_error"
+    assert all(count == 0 for count in counts(owner).values())
 
 
-def test_assessment_failure_leaves_no_records_or_reserved_key(store, command, monkeypatch):
+def test_assessment_failure_leaves_no_records_or_reserved_key(store, command, owner, monkeypatch):
     def overflow(*args):
         raise OverflowError("calculation overflow")
     operation = str(uuid4())
@@ -229,45 +239,49 @@ def test_assessment_failure_leaves_no_records_or_reserved_key(store, command, mo
     with pytest.raises(CaseStoreError) as error:
         store.create(command, operation)
     assert error.value.status == 422
-    assert all(count == 0 for count in counts(store.path).values())
+    assert all(count == 0 for count in counts(owner).values())
     monkeypatch.setattr(store, "assessment_operation", assess_commercial)
     assert not store.create(command, operation).replayed
 
 
-def test_stored_run_metadata_and_blobs_never_change_with_later_policy(store, command):
+def test_stored_run_metadata_and_blobs_never_change_with_later_policy(store, command, owner):
     first = store.create(command, str(uuid4()))
-    with sqlite3.connect(store.path) as connection:
-        before = tuple(connection.execute("SELECT * FROM runs WHERE run_id=?", (first.snapshot.run_id,)).fetchone())
-    later = CaseStore(store.path, policy_provider=lambda: replace(DEFAULT_POLICY, version="later-policy", commercial_min_dscr=4))
+    query = "SELECT * FROM runs WHERE run_id=%s"
+    before = owner.execute(query, (first.snapshot.run_id,)).fetchone()
+    later = CaseStore(store.database, owner_id=USER_A,
+                      policy_provider=lambda: replace(DEFAULT_POLICY, version="later-policy", commercial_min_dscr=4))
     second = later.edit(first.snapshot.case_id, edit(), first.etag, str(uuid4()))
     assert second.snapshot.assessment["policy_snapshot"]["version"] == "later-policy"
     assert first.snapshot.assessment["policy_snapshot"]["version"] == DEFAULT_POLICY.version
-    with sqlite3.connect(store.path) as connection:
-        assert tuple(connection.execute("SELECT * FROM runs WHERE run_id=?", (first.snapshot.run_id,)).fetchone()) == before
+    assert owner.execute(query, (first.snapshot.run_id,)).fetchone() == before
     recording = first.snapshot.recording
     import platform
     from importlib.metadata import version
     assert recording.python_version == platform.python_version()
-    assert recording.sqlite_version == sqlite3.sqlite_version
+    assert recording.sqlite_version is None
+    assert recording.database_version.startswith("PostgreSQL ")
+    assert "sqlite_version" not in recording.model_dump(mode="json")
     assert recording.packages["pydantic"] == version("pydantic")
+    assert recording.packages["psycopg"] == version("psycopg")
     assert len(recording.dependency_baseline_sha256) == 64
     assert recording.source_status == "development_unverified" and recording.source_revision is None
 
 
-def test_replay_uses_retained_policy_without_writing(store, command):
+def test_replay_uses_retained_policy_without_writing(store, command, owner):
     first = store.create(command, str(uuid4()))
-    later = CaseStore(store.path, policy_provider=lambda: replace(DEFAULT_POLICY, version="future", commercial_min_dscr=4))
-    before = counts(store.path)
+    later = CaseStore(store.database, owner_id=USER_A,
+                      policy_provider=lambda: replace(DEFAULT_POLICY, version="future", commercial_min_dscr=4))
+    before = counts(owner)
     assert later.replay(first.snapshot.case_id, 1).status == "matched"
-    assert counts(store.path) == before
+    assert counts(owner) == before
 
 
-def test_unsupported_calculation_remains_readable_and_replay_unavailable(tmp_path, command):
+def test_unsupported_calculation_remains_readable_and_replay_unavailable(database_url, command):
     def future(request, policy):
         return assess_commercial(request, policy).model_copy(update={"calculation_version": "unknown-calculation-v9"})
-    store = CaseStore(tmp_path / "future.sqlite3", assessment_operation=future)
+    store = CaseStore(database_url, owner_id=USER_A, assessment_operation=future)
     first = store.create(command, str(uuid4()))
-    reopened = CaseStore(store.path)
+    reopened = restart(store)
     assert reopened.get(first.snapshot.case_id).model_dump(mode="json") == first.snapshot.model_dump(mode="json")
     assert reopened.replay(first.snapshot.case_id, 1).status == "replay_unavailable"
 
@@ -295,72 +309,47 @@ def test_decimal_replay_never_hides_financial_decision_or_structure_changes(stor
     assert bool(replay.differences) == (expected == "mismatch")
 
 
-def test_backup_restore_preserves_reads_replay_and_retry_receipts(store, command, tmp_path):
-    operation = str(uuid4())
-    first = store.create(command, operation)
-    second = store.edit(first.snapshot.case_id, edit(), first.etag, str(uuid4()))
-    backup, restored = tmp_path / "backup.sqlite3", tmp_path / "restored.sqlite3"
-    assert store.backup(backup)["revisions"] == 2
-    assert CaseStore.restore(backup, restored)["cases"] == 1
-    reopened = CaseStore(restored)
-    assert reopened.get(first.snapshot.case_id).model_dump(mode="json") == second.snapshot.model_dump(mode="json")
-    assert reopened.get(first.snapshot.case_id, 1).model_dump(mode="json") == first.snapshot.model_dump(mode="json")
-    assert reopened.replay(first.snapshot.case_id, 1).status == "matched"
-    assert reopened.create(command, operation).replayed
-    assert reopened.create(command, operation).snapshot.model_dump(mode="json") == first.snapshot.model_dump(mode="json")
-    store.edit(first.snapshot.case_id, edit(4_400_000), second.etag, str(uuid4()))
-    assert reopened.get(first.snapshot.case_id).revision == 2
-
-
-@pytest.mark.parametrize("kind", ["newer", "nonempty_zero", "missing_trigger", "corrupt"])
-def test_unknown_or_corrupt_stores_are_refused_without_changes(tmp_path, kind):
-    path = tmp_path / "unknown.sqlite3"
-    if kind == "corrupt":
-        path.write_bytes(b"this is not a database")
-    elif kind == "missing_trigger":
-        CaseStore(path)
-        with sqlite3.connect(path) as connection:
-            connection.execute("DROP TRIGGER runs_immutable_update")
-    else:
-        with sqlite3.connect(path) as connection:
-            connection.execute("CREATE TABLE unrelated(value TEXT)")
-            if kind == "newer":
-                connection.execute("PRAGMA user_version=99")
-    before = path.read_bytes()
-    with pytest.raises(CaseStoreError):
-        CaseStore(path)
-    assert path.read_bytes() == before
-    restored = tmp_path / "restored.sqlite3"
-    with pytest.raises(CaseStoreError):
-        CaseStore.restore(path, restored)
-    assert path.read_bytes() == before and not restored.exists()
-
-
-def test_repeated_initialization_does_not_write_and_fresh_destinations_are_required(store, command, tmp_path):
+@pytest.mark.parametrize("kind", ["unmigrated", "edited_migration", "unknown_migration"])
+def test_unmigrated_or_mismatched_databases_are_refused_without_changes(store, command, owner, kind):
     store.create(command, str(uuid4()))
-    before = store.path.read_bytes()
-    CaseStore(store.path)
-    assert store.path.read_bytes() == before
-    existing = tmp_path / "existing.sqlite3"
-    existing.write_bytes(b"preserve me")
+    if kind == "unmigrated":
+        owner.execute("ALTER TABLE schema_migrations RENAME TO schema_migrations_moved")
+    elif kind == "edited_migration":
+        owner.execute("UPDATE schema_migrations SET checksum=%s", ("0" * 64,))
+    else:
+        owner.execute("INSERT INTO schema_migrations (version,name,checksum) VALUES (99,'future',%s)", ("0" * 64,))
+    before = counts(owner)
     with pytest.raises(CaseStoreError) as error:
-        store.backup(existing)
-    assert error.value.code == "destination_exists" and existing.read_bytes() == b"preserve me"
-    with pytest.raises(CaseStoreError):
-        CaseStore.restore(store.path, store.path)
-    assert store.path.read_bytes() == before
+        restart(store).create(command, str(uuid4()))
+    assert error.value.status == 503 and error.value.code == "storage_schema"
+    assert counts(owner) == before
 
 
-@pytest.mark.parametrize("table", ["revisions", "runs", "events", "successful_operations", "schema_metadata"])
+@pytest.mark.parametrize("table", ["revisions", "runs", "events", "successful_operations"])
 @pytest.mark.parametrize("verb", ["UPDATE", "DELETE"])
-def test_database_rejects_direct_history_mutation(store, command, table, verb):
+def test_database_rejects_direct_history_mutation(store, command, owner, table, verb):
     store.create(command, str(uuid4()))
     column = {"revisions": "input_hash", "runs": "payload_hash", "events": "event_json",
-              "successful_operations": "command_hash", "schema_metadata": "identity"}[table]
-    with sqlite3.connect(store.path) as connection:
-        with pytest.raises(sqlite3.IntegrityError, match="immutable case history"):
-            connection.execute(f"UPDATE {table} SET {column}={column}" if verb == "UPDATE" else f"DELETE FROM {table}")
+              "successful_operations": "command_hash"}[table]
+    statement = f"UPDATE {table} SET {column}={column}" if verb == "UPDATE" else f"DELETE FROM {table}"
+    with pytest.raises(psycopg.errors.RestrictViolation, match="immutable case history"):
+        owner.execute(statement)
+    with pytest.raises(psycopg.errors.RestrictViolation, match="immutable case history"):
+        owner.execute(f"TRUNCATE {table} CASCADE")
+    with psycopg.connect(store.database.url, autocommit=True) as api_role:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            api_role.execute(f"SET search_path=spreadline; {statement}")
     assert store.verify()["revisions"] == 1
+
+
+def test_case_row_allows_only_head_movement(store, command, owner):
+    first = store.create(command, str(uuid4()))
+    for column, value in (("borrower_name", "Renamed"), ("created_at", "2000-01-01T00:00:00+00:00"),
+                          ("owner_id", USER_B)):
+        with pytest.raises(psycopg.errors.RestrictViolation):
+            owner.execute(f"UPDATE cases SET {column}=%s WHERE case_id=%s", (value, first.snapshot.case_id))
+    with pytest.raises(psycopg.errors.RestrictViolation):
+        owner.execute("DELETE FROM cases")
 
 
 def test_listing_pages_are_bounded_stable_and_case_scoped(store, command):
@@ -390,17 +379,7 @@ def test_invalid_page_sizes_are_rejected(store, value):
     assert error.value.status == 400
 
 
-def mutate_history_for_corruption_test(path, table, statement, values=()):
-    # Simulate an offline corrupted file; put the exact guard back afterward.
-    with sqlite3.connect(path) as connection:
-        name = table + "_immutable_" + ("delete" if statement.startswith("DELETE") else "update")
-        sql = connection.execute("SELECT sql FROM sqlite_master WHERE name=?", (name,)).fetchone()[0]
-        connection.execute("DROP TRIGGER " + name)
-        connection.execute(statement, values)
-        connection.execute(sql)
-
-
-def test_revision_cursor_outside_sqlite_integer_range_is_400(store, command):
+def test_revision_cursor_outside_integer_range_is_400(store, command):
     import base64
     first = store.create(command, str(uuid4()))
     cursor = base64.urlsafe_b64encode(json.dumps({"kind": "revisions", "version": 1,
@@ -411,79 +390,59 @@ def test_revision_cursor_outside_sqlite_integer_range_is_400(store, command):
 
 
 @pytest.mark.parametrize("corruption", ["invalid_json", "nonobject"])
-def test_corrupt_operation_is_integrity_error_instead_of_retry_conflict(store, command, corruption):
+def test_corrupt_operation_is_integrity_error_instead_of_retry_conflict(store, command, owner, corruption):
     from app.cases import _hash
     operation = str(uuid4())
     store.create(command, operation)
-    text = "{bad" if corruption == "invalid_json" else "[]"
     if corruption == "invalid_json":
-        sql, values = "UPDATE successful_operations SET command_json=?", (text,)
+        corrupt(owner, "UPDATE successful_operations SET command_json=%s", ("{bad",))
     else:
-        sql, values = "UPDATE successful_operations SET command_json=?,command_hash=?", (text, _hash([]))
-    mutate_history_for_corruption_test(store.path, "successful_operations", sql, values)
+        corrupt(owner, "UPDATE successful_operations SET command_json=%s,command_hash=%s", ("[]", _hash([])))
     with pytest.raises(CaseStoreError) as error:
         store.create(command, operation)
     assert error.value.status == 503 and error.value.code == "storage_integrity"
 
 
-def test_missing_event_is_corrupt_history_and_backup_refuses_it(store, command, tmp_path):
+def test_missing_event_is_corrupt_history(store, command, owner):
     first = store.create(command, str(uuid4()))
-    mutate_history_for_corruption_test(store.path, "events", "DELETE FROM events")
-    before = store.path.read_bytes()
+    corrupt(owner, "DELETE FROM events")
     with pytest.raises(CaseStoreError) as error:
         store.get(first.snapshot.case_id)
     assert error.value.status == 503 and error.value.code == "storage_integrity"
-    destination = tmp_path / "refused.sqlite3"
     with pytest.raises(CaseStoreError):
-        store.backup(destination)
-    assert not destination.exists() and store.path.read_bytes() == before
+        store.verify()
 
 
-def test_changed_payload_hash_is_detected_and_source_is_preserved(store, command, tmp_path):
+def test_changed_payload_hash_is_detected(store, command, owner):
     first = store.create(command, str(uuid4()))
-    mutate_history_for_corruption_test(store.path, "runs", "UPDATE runs SET payload_hash=?", ("0" * 64,))
-    before = store.path.read_bytes()
+    corrupt(owner, "UPDATE runs SET payload_hash=%s", ("0" * 64,))
     with pytest.raises(CaseStoreError) as error:
         store.get(first.snapshot.case_id)
     assert error.value.code == "storage_integrity"
     with pytest.raises(CaseStoreError):
-        CaseStore.restore(store.path, tmp_path / "restore.sqlite3")
-    assert store.path.read_bytes() == before and not (tmp_path / "restore.sqlite3").exists()
+        store.verify()
 
 
-def test_failed_copy_verification_removes_only_new_destination(store, command, tmp_path, monkeypatch):
-    store.create(command, str(uuid4()))
-    before = store.path.read_bytes()
-    original = CaseStore.verify
-    destination = tmp_path / "failed.sqlite3"
-    def fail_copy_verification(instance):
-        if instance.path == destination:
-            raise CaseStoreError(503, "storage_integrity", "Injected target verification failure")
-        return original(instance)
-    monkeypatch.setattr(CaseStore, "verify", fail_copy_verification)
-    with pytest.raises(CaseStoreError):
-        store.backup(destination)
-    assert not destination.exists() and store.path.read_bytes() == before
-
-
-def test_local_cli_verify_backup_restore_and_failure_exit_status(store, command, tmp_path):
+def test_operator_cli_verifies_every_owner_and_reports_failure(store, command, owner, owner_database_url):
+    import os
     import subprocess
     import sys
     store.create(command, str(uuid4()))
+    CaseStore(store.database, owner_id=USER_B).create(command, str(uuid4()))
     root = Path(__file__).resolve().parents[1]
     def run(*args):
-        return subprocess.run([sys.executable, "-m", "tools.case_store", *args], cwd=root, capture_output=True, text=True)
-    verified = run("verify", "--source", str(store.path))
-    assert verified.returncode == 0 and json.loads(verified.stdout)["revisions"] == 1
-    backup = tmp_path / "cli-backup.sqlite3"
-    assert run("backup", "--source", str(store.path), "--destination", str(backup)).returncode == 0
-    restored = tmp_path / "cli-restored.sqlite3"
-    assert run("restore", "--source", str(backup), "--destination", str(restored)).returncode == 0
-    failed = run("restore", "--source", str(backup), "--destination", str(restored))
-    assert failed.returncode == 1 and json.loads(failed.stderr)["error"] == "destination_exists"
-    missing = tmp_path / "absent.sqlite3"
-    assert run("verify", "--source", str(missing)).returncode == 1
-    assert not missing.exists()
+        env = {**os.environ, "SPREADLINE_MIGRATION_URL": owner_database_url}
+        return subprocess.run([sys.executable, "-m", "tools.case_store", *args], cwd=root,
+                              capture_output=True, text=True, env=env)
+    verified = run("verify")
+    assert verified.returncode == 0, verified.stderr
+    assert json.loads(verified.stdout) | {} == json.loads(verified.stdout)
+    assert json.loads(verified.stdout)["owners"] == 2 and json.loads(verified.stdout)["revisions"] == 2
+    one = run("verify", "--owner", USER_B)
+    assert one.returncode == 0 and json.loads(one.stdout)["cases"] == 1
+    corrupt(owner, "UPDATE runs SET payload_hash=%s", ("0" * 64,))
+    failed = run("verify")
+    assert failed.returncode == 1 and json.loads(failed.stderr)["error"] == "storage_integrity"
 
 
 @pytest.mark.parametrize("path,value,basis,unit", [
@@ -517,29 +476,7 @@ def test_edit_context_and_api_units_are_derived_from_base(store, command, path, 
     assert store.verify()["revisions"] == 2
 
 
-def test_independent_initializers_share_one_complete_schema(tmp_path):
-    path, barrier = tmp_path / "initialized.sqlite3", Barrier(2)
-    def initialize(_):
-        barrier.wait(timeout=5)
-        return CaseStore(path).verify()
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        a, b = list(executor.map(initialize, range(2)))
-    assert a == b and a["cases"] == a["revisions"] == 0
-
-
-def test_unexpected_schema_object_with_internal_looking_name_is_refused(store):
-    with sqlite3.connect(store.path) as connection:
-        connection.execute("CREATE TABLE sqlitex_unexpected(value TEXT)")
-    before = store.path.read_bytes()
-    with pytest.raises(CaseStoreError) as error:
-        CaseStore(store.path)
-    assert error.value.code == "storage_schema" and store.path.read_bytes() == before
-
-
-def test_backup_rejects_existing_dangling_symlink(store, command, tmp_path):
-    store.create(command, str(uuid4()))
-    destination, target = tmp_path / "existing-link.sqlite3", tmp_path / "missing-target.sqlite3"
-    destination.symlink_to(target)
-    with pytest.raises(CaseStoreError) as error:
-        store.backup(destination)
-    assert error.value.code == "destination_exists" and destination.is_symlink() and not target.exists()
+@pytest.mark.parametrize("owner_id", ["", "not-a-uuid", USER_A.upper(), "{" + USER_A + "}"])
+def test_store_requires_canonical_owner_uuid(database_url, owner_id):
+    with pytest.raises(ValueError):
+        CaseStore(database_url, owner_id=owner_id)

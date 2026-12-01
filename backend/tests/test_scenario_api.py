@@ -1,8 +1,6 @@
-"""Real HTTP previews against owned local databases, including read-only failures."""
+"""Real HTTP previews against an owned Postgres database, including read-only failures."""
 import asyncio
 import json
-import os
-import sqlite3
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -11,25 +9,36 @@ from pathlib import Path
 from threading import Event
 from uuid import uuid4
 
+import psycopg
 import pytest
-from api_client import AUTHORIZATION_ASGI_HEADER, TestClient
+from accounts import USER_A, USER_B, bearer
+from api_client import AUTHORIZATION_ASGI_HEADER, TEST_API_TOKEN, TestClient
 from app.assessment import assess_commercial
 from app.case_contracts import CaseCreate, CaseEdit
 from app.cases import CaseStore
+from app.database import close_all
 from app.main import app
 from app.scenario_routes import configured_read_store
 from financial_assertions import wire_decimal
 
 ORIGIN = "http://localhost:5173"
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/alpine_dated.json"
+TABLES = ("cases", "revisions", "runs", "events", "successful_operations")
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("SPREADLINE_CASE_DB", str(tmp_path / "cases.sqlite3"))
+def client(database_url):
     with TestClient(app) as client:
         yield client
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def owner(owner_database_url):
+    """Superuser connection to the same database: raw reads and locks."""
+    with psycopg.connect(owner_database_url, autocommit=True) as connection:
+        connection.execute("SET search_path = spreadline")
+        yield connection
 
 
 @pytest.fixture
@@ -51,14 +60,19 @@ def command(saved):
     }]}
 
 
-def counts():
-    with sqlite3.connect(os.environ["SPREADLINE_CASE_DB"]) as connection:
-        return [connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
-                for table in ("cases", "revisions", "runs", "events", "successful_operations")]
+@pytest.fixture
+def counts(owner):
+    return lambda: [owner.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in TABLES]
+
+
+def contents(owner):
+    """Every stored row of every case table, for proving a read wrote nothing."""
+    return {table: [row[0] for row in owner.execute(f"SELECT t::text FROM {table} t ORDER BY 1")]
+            for table in (*TABLES, "schema_migrations")}
 
 
 @pytest.mark.parametrize("suffix", ["", "/"])
-def test_preview_returns_200_without_receipt_or_storage_change(client, saved, suffix):
+def test_preview_returns_200_without_receipt_or_storage_change(client, saved, suffix, counts):
     before = counts()
     response = client.post(path(saved) + suffix, json=command(saved), headers={"Origin": ORIGIN})
     assert response.status_code == 200, response.text
@@ -81,7 +95,7 @@ def test_preview_returns_200_without_receipt_or_storage_change(client, saved, su
     ("proposed_rate_change_bps", -1051), ("proposed_rate_change_bps", 8951),
     ("revenue_change", 1e308), ("cogs_change", 1e308),
 ])
-def test_invalid_shocks_reject_without_records_or_financial_value_echo(client, saved, field, value):
+def test_invalid_shocks_reject_without_records_or_financial_value_echo(client, saved, field, value, counts):
     body, before = command(saved), counts()
     body["scenarios"][0]["assumptions"][field] = value
     response = client.post(path(saved), json=body, headers={"Origin": ORIGIN})
@@ -95,7 +109,7 @@ def test_invalid_shocks_reject_without_records_or_financial_value_echo(client, s
 
 @pytest.mark.parametrize("mutation", ["missing", "unknown_assumption", "unknown_scenario", "unknown_root", "duplicate", "empty", "eleven",
                                       "blank_name", "long_name", "blank_rationale", "long_rationale", "bad_key", "long_key"])
-def test_strict_command_and_request_bounds(client, saved, mutation):
+def test_strict_command_and_request_bounds(client, saved, mutation, counts):
     body = command(saved)
     item = body["scenarios"][0]
     if mutation == "missing":
@@ -125,7 +139,7 @@ def test_strict_command_and_request_bounds(client, saved, mutation):
 
 @pytest.mark.parametrize("suffix", ["", "/"])
 @pytest.mark.parametrize("extra,expected", [(0, 200), (1, 413)])
-def test_streamed_byte_limit_does_not_trust_content_length(client, saved, suffix, extra, expected):
+def test_streamed_byte_limit_does_not_trust_content_length(client, saved, suffix, extra, expected, counts):
     body = json.dumps(command(saved)).encode()
     body += b" " * (1_000_000 + extra - len(body))
     chunks = (body[i:i + 100003] for i in range(0, len(body), 100003))
@@ -137,7 +151,7 @@ def test_streamed_byte_limit_does_not_trust_content_length(client, saved, suffix
 
 
 @pytest.mark.parametrize("raw", [b'{"x":1,"x":2}', b'{"x":NaN}', b'{"x":Infinity}', b'{"x":-Infinity}', b'{"x":"\xff"}', b'{', b''])
-def test_raw_json_failures_are_bounded_and_cors_readable(client, saved, raw):
+def test_raw_json_failures_are_bounded_and_cors_readable(client, saved, raw, counts):
     response = client.post(path(saved), content=raw, headers={"Content-Type": "application/json", "Origin": ORIGIN})
     assert response.status_code == 422
     assert response.headers["access-control-allow-origin"] == ORIGIN
@@ -146,7 +160,7 @@ def test_raw_json_failures_are_bounded_and_cors_readable(client, saved, raw):
 
 @pytest.mark.parametrize("kind,status", [("case", 400), ("revision", 400), ("zero", 400), ("negative", 400),
                                         ("huge", 400), ("run", 400), ("wrong_run", 409), ("missing", 404), ("missing_revision", 404)])
-def test_locator_and_run_guards(client, saved, kind, status):
+def test_locator_and_run_guards(client, saved, kind, status, counts):
     target, body = path(saved), command(saved)
     if kind == "case":
         target = target.replace(saved["case_id"], "invalid")
@@ -162,7 +176,7 @@ def test_locator_and_run_guards(client, saved, kind, status):
     assert counts() == [1, 1, 1, 1, 1]
 
 
-def test_one_invalid_scenario_rejects_the_whole_preview(client, saved):
+def test_one_invalid_scenario_rejects_the_whole_preview(client, saved, counts):
     body = command(saved)
     body["scenarios"].append({**deepcopy(body["scenarios"][0]), "scenario_key": "overflow"})
     body["scenarios"][1]["assumptions"]["revenue_change"] = "1e30"
@@ -173,29 +187,38 @@ def test_one_invalid_scenario_rejects_the_whole_preview(client, saved):
     assert counts() == [1, 1, 1, 1, 1]
 
 
-@pytest.mark.parametrize("state", ["unconfigured", "absent", "directory", "corrupt", "newer"])
-def test_unavailable_storage_never_initializes_or_repairs_a_database(client, tmp_path, monkeypatch, state):
-    target = tmp_path / "preview.sqlite3"
+@pytest.mark.parametrize("state", ["unconfigured", "unreachable", "unmigrated", "newer"])
+def test_unavailable_storage_never_initializes_or_repairs_a_database(client, owner, monkeypatch, state):
     if state == "unconfigured":
-        monkeypatch.delenv("SPREADLINE_CASE_DB")
+        monkeypatch.delenv("SPREADLINE_DATABASE_URL")
+    elif state == "unreachable":
+        monkeypatch.setattr("app.database.POOL_WAIT_SECONDS", 0.5)
+        monkeypatch.setenv("SPREADLINE_DATABASE_URL", "postgresql://spreadline_app:unused@127.0.0.1:1/absent")
+    elif state == "unmigrated":
+        owner.execute("ALTER TABLE schema_migrations RENAME TO schema_migrations_moved")
     else:
-        monkeypatch.setenv("SPREADLINE_CASE_DB", str(target))
-        if state == "directory":
-            target.mkdir()
-        elif state == "corrupt":
-            target.write_bytes(b"not a sqlite database")
-        elif state == "newer":
-            with sqlite3.connect(target) as connection:
-                connection.execute("PRAGMA user_version=99")
-    before = target.read_bytes() if target.is_file() else None
+        owner.execute("INSERT INTO schema_migrations (version,name,checksum) VALUES (99,'future',%s)", ("0" * 64,))
+    close_all()  # the schema check is cached per pool: a fresh process sees the changed database
+    tables = sorted(row[0] for row in owner.execute(
+        "SELECT tablename FROM pg_tables WHERE schemaname='spreadline'"))
+    migrations = [row[0] for row in owner.execute(
+        f"SELECT t::text FROM {'schema_migrations_moved' if state == 'unmigrated' else 'schema_migrations'} t ORDER BY 1")]
     locator = dict(case_id=str(uuid4()), revision=1, run_id=str(uuid4()))
     response = client.post(path(locator), json=command(locator), headers={"Origin": ORIGIN})
     assert response.status_code == 503
     assert response.headers["access-control-allow-origin"] == ORIGIN
-    if before is not None:
-        assert target.read_bytes() == before
-    elif state in ("absent", "unconfigured"):
-        assert not target.exists()
+    if state == "unconfigured":
+        assert response.json()["detail"]["code"] == "storage_not_configured"
+    elif state == "unreachable":
+        assert response.json()["detail"]["code"] == "storage_unavailable"
+        assert "retry-after" not in response.headers
+    elif state in ("unmigrated", "newer"):
+        assert response.json()["detail"]["code"] == "storage_schema"
+    assert sorted(row[0] for row in owner.execute(
+        "SELECT tablename FROM pg_tables WHERE schemaname='spreadline'")) == tables
+    assert [row[0] for row in owner.execute(
+        f"SELECT t::text FROM {'schema_migrations_moved' if state == 'unmigrated' else 'schema_migrations'} t ORDER BY 1"
+    )] == migrations
 
 
 def test_openapi_advertises_complete_strict_preview_contract(client):
@@ -212,7 +235,7 @@ def test_openapi_advertises_complete_strict_preview_contract(client):
 
 @pytest.mark.parametrize("suffix", ["", "/"])
 @pytest.mark.parametrize("declared_length", [None, b"1"])
-def test_adapter_stops_reading_the_actual_stream_at_limit(client, saved, suffix, declared_length):
+def test_adapter_stops_reading_the_actual_stream_at_limit(client, saved, suffix, declared_length, counts):
     async def exercise():
         messages = iter([
             {"type": "http.request", "body": b" " * 600_000, "more_body": True},
@@ -251,7 +274,7 @@ def test_adapter_stops_reading_the_actual_stream_at_limit(client, saved, suffix,
 
 @pytest.mark.parametrize("replacement", ['"cogs_change":0,"cogs_change":1', '"cogs_change":NaN',
                                          '"cogs_change":Infinity', '"cogs_change":1e999'])
-def test_invalid_nested_json_is_rejected_before_typed_command(client, saved, replacement):
+def test_invalid_nested_json_is_rejected_before_typed_command(client, saved, replacement, counts):
     raw = json.dumps(command(saved), separators=(",", ":")).replace('"cogs_change":0', replacement)
     response = client.post(path(saved), content=raw, headers={"Content-Type": "application/json", "Origin": ORIGIN})
     assert response.status_code == 422
@@ -259,24 +282,22 @@ def test_invalid_nested_json_is_rejected_before_typed_command(client, saved, rep
     assert counts() == [1, 1, 1, 1, 1]
 
 
-def test_concurrent_edit_does_not_redirect_preview_or_block_the_event_loop(client, saved):
+def test_concurrent_edit_does_not_redirect_preview_or_block_the_event_loop(client, saved, counts, database_url):
     started, release = Event(), Event()
-    database = os.environ["SPREADLINE_CASE_DB"]
-
     def blocked_replay(request, policy):
         started.set()
         assert release.wait(timeout=10)
         return assess_commercial(request, policy)
 
     app.dependency_overrides[configured_read_store] = lambda: CaseStore(
-        database, initialize=False, assessment_operation=blocked_replay)
+        database_url, owner_id=USER_A, assessment_operation=blocked_replay)
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
             future = pool.submit(client.post, path(saved), json=command(saved))
             try:
                 assert started.wait(timeout=5)
                 assert pool.submit(client.get, "/health").result(timeout=2).status_code == 200
-                writer = CaseStore(database, initialize=False)
+                writer = CaseStore(database_url, owner_id=USER_A)
                 original = writer.get(saved["case_id"])
                 from app.cases import etag_for
                 edit = CaseEdit(field_path="/years/1/gross_receipts", new_value=4_500_000.0,
@@ -313,7 +334,7 @@ def test_decimal_string_shocks_normalize_to_the_same_preview_as_legacy_numbers(c
     assert second.json()["scenarios"][0]["assumptions"]["revenue_change"] == "-0.1"
 
 
-def test_historical_preview_survives_restore_and_a_fresh_application_process(client, tmp_path, monkeypatch):
+def test_historical_preview_survives_a_fresh_application_process(client, counts):
     original_command = {"input": json.loads(FIXTURE.read_text()), "rationale": "Synthetic baseline"}
     operation = str(uuid4())
     first = client.post("/cases", json=original_command, headers={"Idempotency-Key": operation})
@@ -324,20 +345,19 @@ def test_historical_preview_survives_restore_and_a_fresh_application_process(cli
     assert second.status_code == 201
     expected = client.post(path(saved), json=command(saved))
     assert expected.status_code == 200
-    backup, restored = tmp_path / "backup.sqlite3", tmp_path / "restored.sqlite3"
-    CaseStore(os.environ["SPREADLINE_CASE_DB"], initialize=False).backup(backup)
-    CaseStore.restore(backup, restored)
-    monkeypatch.setenv("SPREADLINE_CASE_DB", str(restored))
+    # The child process inherits SPREADLINE_DATABASE_URL and the verification key, but would mint
+    # tokens with its own freshly generated signing key, so this process's token is handed over.
     source = '''import json, sys
 sys.path.insert(0, sys.argv[1])
 from api_client import TestClient
 from app.main import app
-target, body = json.load(sys.stdin)
-with TestClient(app) as client:
+target, body, token = json.load(sys.stdin)
+with TestClient(app, headers={"Authorization": "Bearer " + token}) as client:
     response = client.post(target, json=body)
     print(json.dumps({"status": response.status_code, "body": response.json()}))
 '''
-    process = subprocess.run([sys.executable, "-c", source, str(Path(__file__).resolve().parent)], input=json.dumps([path(saved), command(saved)]),
+    process = subprocess.run([sys.executable, "-c", source, str(Path(__file__).resolve().parent)],
+                             input=json.dumps([path(saved), command(saved), TEST_API_TOKEN]),
                              capture_output=True, text=True, timeout=15)
     assert process.returncode == 0, process.stderr
     assert json.loads(process.stdout) == {"status": 200, "body": expected.json()}
@@ -354,7 +374,8 @@ with TestClient(app) as client:
     ("unavailable", 409, "baseline_replay_unavailable"),
     ("malformed", 503, "storage_integrity"),
 ])
-def test_retained_baseline_stays_readable_when_preview_is_not_supported(client, kind, status, code):
+def test_retained_baseline_stays_readable_when_preview_is_not_supported(client, database_url, owner, counts,
+                                                                       kind, status, code):
     def recorded_assessment(request, policy):
         result = assess_commercial(request, policy)
         if kind == "unsupported":
@@ -368,51 +389,50 @@ def test_retained_baseline_stays_readable_when_preview_is_not_supported(client, 
             return SimpleNamespace(model_dump=lambda **kwargs: raw)
         return result
 
-    store = CaseStore(os.environ["SPREADLINE_CASE_DB"], assessment_operation=recorded_assessment)
+    store = CaseStore(database_url, owner_id=USER_A, assessment_operation=recorded_assessment)
     create = CaseCreate.model_validate_json(json.dumps({"input": json.loads(FIXTURE.read_text()), "rationale": "Retained baseline"}))
     saved = store.create(create, str(uuid4())).snapshot.model_dump(mode="json")
     if kind == "unavailable":
         def unavailable(*args):
             raise ValueError("Retained definition cannot be evaluated")
         app.dependency_overrides[configured_read_store] = lambda: CaseStore(
-            store.path, initialize=False, assessment_operation=unavailable)
-    before = store.path.read_bytes()
+            store.database, owner_id=USER_A, assessment_operation=unavailable)
+    before = contents(owner)
     assert client.get(f"/cases/{saved['case_id']}").json() == saved
     response = client.post(path(saved), json=command(saved), headers={"Origin": ORIGIN})
     assert response.status_code == status, response.text
     assert response.json()["detail"]["code"] == code
     assert response.headers["access-control-allow-origin"] == ORIGIN
-    assert store.path.read_bytes() == before
+    assert contents(owner) == before
     assert counts() == [1, 1, 1, 1, 1]
 
 
-def test_exclusive_storage_lock_returns_readable_retry_without_writing(client, saved):
-    database = os.environ["SPREADLINE_CASE_DB"]
-    writer = sqlite3.connect(database, autocommit=True)
-    writer.execute("BEGIN EXCLUSIVE")
-    app.dependency_overrides[configured_read_store] = lambda: CaseStore(database, initialize=False, timeout=.02)
+def test_exclusive_storage_lock_returns_readable_retry_without_writing(client, saved, database_url, owner, counts):
+    app.dependency_overrides[configured_read_store] = lambda: CaseStore(database_url, owner_id=USER_A, timeout=.05)
     try:
-        response = client.post(path(saved), json=command(saved), headers={"Origin": ORIGIN})
+        with owner.transaction():
+            # Reads take no row locks; only an exclusive table lock can block a preview's snapshot read.
+            owner.execute("LOCK TABLE revisions IN ACCESS EXCLUSIVE MODE")
+            response = client.post(path(saved), json=command(saved), headers={"Origin": ORIGIN})
         assert response.status_code == 503
         assert response.json()["detail"]["code"] == "storage_busy"
         assert response.headers["retry-after"] == "1"
         assert response.headers["access-control-allow-origin"] == ORIGIN
     finally:
         app.dependency_overrides.pop(configured_read_store)
-        writer.execute("ROLLBACK")
-        writer.close()
     assert counts() == [1, 1, 1, 1, 1]
+    assert client.post(path(saved), json=command(saved)).status_code == 200
 
 
 @pytest.mark.parametrize("suffix", ["", "/"])
-def test_preview_method_is_post_only(client, saved, suffix):
+def test_preview_method_is_post_only(client, saved, suffix, counts):
     response = client.get(path(saved) + suffix, headers={"Origin": ORIGIN})
     assert response.status_code == 405
     assert response.headers["access-control-allow-origin"] == ORIGIN
     assert counts() == [1, 1, 1, 1, 1]
 
 
-def test_maximum_batch_returns_trimmed_literal_text_and_stored_policy(client, saved):
+def test_maximum_batch_returns_trimmed_literal_text_and_stored_policy(client, saved, counts):
     body = command(saved)
     text = '<script>alert("synthetic")</script>'
     body["scenarios"] = [{**deepcopy(body["scenarios"][0]), "scenario_key": f"s-{index}",
@@ -429,8 +449,22 @@ def test_maximum_batch_returns_trimmed_literal_text_and_stored_policy(client, sa
 
 @pytest.mark.parametrize("field", ["name", "rationale"])
 @pytest.mark.parametrize("value", [True, 17, None])
-def test_text_trimming_preserves_strict_string_types(client, saved, field, value):
+def test_text_trimming_preserves_strict_string_types(client, saved, field, value, counts):
     body = command(saved)
     body["scenarios"][0][field] = value
     assert client.post(path(saved), json=body).status_code == 422
     assert counts() == [1, 1, 1, 1, 1]
+
+
+def test_another_account_cannot_preview_or_detect_a_case_it_does_not_own(client, saved, owner, counts):
+    before = contents(owner)
+    missing = dict(saved, case_id=str(uuid4()))
+    unknown = client.post(path(missing), json=command(missing), headers=bearer(USER_B))
+    response = client.post(path(saved), json=command(saved), headers={**bearer(USER_B), "Origin": ORIGIN})
+    assert response.status_code == 404, response.text
+    # Indistinguishable from a case that does not exist at all.
+    assert response.json() == unknown.json()
+    assert response.json()["detail"]["code"] == unknown.json()["detail"]["code"] == "revision_not_found"
+    assert response.headers["access-control-allow-origin"] == ORIGIN
+    assert contents(owner) == before and counts() == [1, 1, 1, 1, 1]
+    assert client.post(path(saved), json=command(saved)).status_code == 200

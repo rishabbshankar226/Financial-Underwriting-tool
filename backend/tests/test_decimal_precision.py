@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from decimal import (
     ROUND_HALF_EVEN,
@@ -13,13 +12,16 @@ from decimal import (
     Overflow,
     localcontext,
 )
-from hashlib import sha256
 from pathlib import Path
 from random import Random
+from uuid import uuid4
 
+import psycopg
 import pytest
+from accounts import USER_A
 from app.assessment import assess_commercial
 from app.assessment_contracts import CommercialAssessmentRequest
+from app.case_contracts import CaseCreate, CaseEdit
 from app.cases import CaseStore, serialize_snapshot
 from app.config import DEFAULT_POLICY
 from app.core import (
@@ -34,6 +36,7 @@ from app.core import (
     ordinary_business_income,
     uca_cash_flow,
 )
+from app.database import close_all
 from app.decision import decide_commercial
 from app.schemas import (
     CommercialRequest,
@@ -79,8 +82,8 @@ def legacy_request(year: FinancialYear, debt: str = "120000.12") -> CommercialRe
     )
 
 
-def dated_request(gross: str = "300000.30", cogs: str = "100000.10", expense: str = "50000.05") -> CommercialAssessmentRequest:
-    data: dict[str, object] = {
+def dated_payload(gross: str = "300000.30", cogs: str = "100000.10", expense: str = "50000.05") -> dict[str, object]:
+    return {
         "schema_version": "commercial-assessment-v2",
         "assessment_as_of": "2026-10-06",
         "borrower_name": "Synthetic exact arithmetic",
@@ -101,7 +104,10 @@ def dated_request(gross: str = "300000.30", cogs: str = "100000.10", expense: st
             "period_start": "2025-01-01", "period_end": "2025-12-31",
         },
     }
-    return CommercialAssessmentRequest.model_validate_json(json.dumps(data))
+
+
+def dated_request(gross: str = "300000.30", cogs: str = "100000.10", expense: str = "50000.05") -> CommercialAssessmentRequest:
+    return CommercialAssessmentRequest.model_validate_json(json.dumps(dated_payload(gross, cogs, expense)))
 
 
 def test_financial_models_normalize_exact_decimal_strings() -> None:
@@ -362,25 +368,29 @@ def test_decimal_overflow_fails_closed_when_ambient_traps_are_disabled() -> None
             consumer_dti(Decimal("0"), Decimal("1"), Decimal("0"), Decimal("0"))
 
 
-def test_archived_v1_receipts_remain_identical_and_replay_is_unavailable(tmp_path: Path) -> None:
-    fixture = ROOT / "tests" / "fixtures" / "schema_v1"
-    provenance = json.loads((fixture / "provenance.json").read_text())
-    path = tmp_path / "archived-v1.sqlite3"
-    with sqlite3.connect(path) as connection:
-        connection.executescript((fixture / "store.sql").read_text())
-    before = path.read_bytes()
-    store = CaseStore(path, initialize=False)
-    assert store.verify() == provenance["summary"]
-    with sqlite3.connect(path) as connection:
-        rows = connection.execute(
-            "SELECT revision,receipt_json FROM successful_operations ORDER BY revision"
+def test_exact_decimal_strings_survive_storage_restart_and_receipts(database_url: str, owner_database_url: str) -> None:
+    # Values a binary float cannot hold exactly must round-trip through Postgres as the same decimal strings.
+    store = CaseStore(database_url, owner_id=USER_A)
+    command = {"input": dated_payload("1234567890123456.78", "0.01", "0"), "rationale": "Exact decimals"}
+    created = store.create(CaseCreate.model_validate_json(json.dumps(command)), str(uuid4()))
+    case_id = created.snapshot.case_id
+    store.edit(
+        case_id,
+        CaseEdit(field_path="/proposed_loan/amount", new_value="600000.015", rationale="Exact principal"),
+        created.etag,
+        str(uuid4()),
+    )
+    close_all()
+    reopened = CaseStore(database_url, owner_id=USER_A)
+    first, latest = serialize_snapshot(reopened.get(case_id, 1)), serialize_snapshot(reopened.get(case_id))
+    wire = json.loads(latest)
+    assert wire["normalized_input"]["years"][-1]["gross_receipts"] == "1234567890123456.78"
+    assert wire["normalized_input"]["proposed_loan"]["amount"] == "600000.015"
+    assert (wire["event"]["before"], wire["event"]["after"]) == ("0", "600000.015")
+    assert json.loads(first)["normalized_input"]["proposed_loan"]["amount"] == "0"
+    with psycopg.connect(owner_database_url) as owner:
+        receipts = owner.execute(
+            "SELECT receipt_json FROM spreadline.successful_operations WHERE case_id=%s ORDER BY revision",
+            (case_id,),
         ).fetchall()
-    for expected, (revision, receipt) in zip(provenance["receipts"], rows, strict=True):
-        snapshot = store.get(provenance["case_id"], revision)
-        assert snapshot.assessment["schema_version"] == "commercial-assessment-v1"
-        assert serialize_snapshot(snapshot) == receipt
-        assert sha256(receipt.encode()).hexdigest() == expected["receipt_sha256"]
-        replay = store.replay(snapshot.case_id, snapshot.revision)
-        assert replay.status == "replay_unavailable"
-        assert replay.differences == [] and replay.explanation
-    assert path.read_bytes() == before
+    assert [row[0] for row in receipts] == [first, latest]

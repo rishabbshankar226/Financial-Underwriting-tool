@@ -2,14 +2,17 @@
 
 import base64
 import json
-import os
-import sqlite3
 from copy import deepcopy
 from pathlib import Path
 from uuid import uuid4
 
+import psycopg
 import pytest
+from accounts import USER_A
 from api_client import TestClient
+from app.assessment import assess_commercial
+from app.case_routes import configured_store
+from app.cases import CaseStore
 from app.main import app
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,10 +20,26 @@ BASE = json.loads((ROOT / "fixtures/alpine_dated_v2.json").read_text())
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("SPREADLINE_CASE_DB", str(tmp_path / "cases.sqlite3"))
+def client(database_url):
     with TestClient(app, raise_server_exceptions=False) as instance:
         yield instance
+
+
+@pytest.fixture
+def owner(owner_database_url):
+    """Superuser connection to the same database, used only to simulate offline corruption."""
+    with psycopg.connect(owner_database_url, autocommit=True) as connection:
+        connection.execute("SET search_path = spreadline")
+        yield connection
+
+
+def corrupt(owner, statement, values=()):
+    # Simulate an offline edit by a database superuser; triggers are bypassed only for this statement.
+    owner.execute("SET session_replication_role = replica")
+    try:
+        owner.execute(statement, values)
+    finally:
+        owner.execute("SET session_replication_role = origin")
 
 
 def create(client, name, amount="500000"):
@@ -162,35 +181,43 @@ def test_invalid_listing_queries_are_rejected(client, cases, query):
     assert response.json()["detail"]["code"] == "invalid_query"
 
 
-def test_archived_v1_cases_list_without_unsupported_summaries(client, tmp_path, monkeypatch):
-    fixture = ROOT / "tests/fixtures/schema_v1"
-    database = tmp_path / "v1.sqlite3"
-    with sqlite3.connect(database) as connection:
-        connection.executescript((fixture / "store.sql").read_text())
-    monkeypatch.setenv("SPREADLINE_CASE_DB", str(database))
-    before = database.read_bytes()
-    rows = listing(client)["items"]
-    assert rows and all(
-        (row["definition_supported"], row["outcome"], row["dscr"], row["requested_amount"], row["assessment_as_of"])
-        == (False, None, None, None, None)
-        for row in rows
+def test_unsupported_calculation_lists_without_summaries(client, database_url):
+    # A run recorded under a calculation this build does not support keeps its row but exposes no summary.
+    def future(request, policy):
+        return assess_commercial(request, policy).model_copy(update={"calculation_version": "unknown-calculation-v9"})
+
+    app.dependency_overrides[configured_store] = lambda: CaseStore(
+        database_url, owner_id=USER_A, assessment_operation=future
     )
+    try:
+        created = create(client, "Future Calculation Co")
+    finally:
+        app.dependency_overrides.pop(configured_store)
+    supported = create(client, "Alpine Fabrication")
+    rows = {row["case_id"]: row for row in listing(client)["items"]}
+    row = rows[created["case_id"]]
+    assert (row["definition_supported"], row["outcome"], row["dscr"], row["requested_amount"], row["assessment_as_of"]) == (
+        False, None, None, None, None
+    )
+    assert rows[supported["case_id"]]["definition_supported"] is True
     for outcome in ("approve", "review", "decline"):
-        assert listing(client, outcome=outcome)["items"] == []
-    assert database.read_bytes() == before
+        assert created["case_id"] not in {item["case_id"] for item in listing(client, outcome=outcome)["items"]}
+    assert names(listing(client, q="future")) == ["Future Calculation Co"]
 
 
-def test_a_corrupted_supported_summary_fails_closed(client, cases):
-    # Simulate an offline edit of a supported run; restore the immutability guard afterward.
-    with sqlite3.connect(os.environ["SPREADLINE_CASE_DB"]) as connection:
-        trigger = connection.execute("SELECT sql FROM sqlite_master WHERE name='runs_immutable_update'").fetchone()[0]
-        connection.execute("DROP TRIGGER runs_immutable_update")
-        connection.execute(
-            "UPDATE runs SET assessment_json=json_set(assessment_json,'$.current_facts.dscr.reported_value',3.1349)"
-            " WHERE run_id=?",
-            (cases["approve"]["run_id"],),
-        )
-        connection.execute(trigger)
+def test_search_folds_case_beyond_ascii(client):
+    create(client, "Ölberg Werkstätten")
+    create(client, "Alpine Fabrication")
+    assert names(listing(client, q="ölberg WERKSTÄTTEN")) == ["Ölberg Werkstätten"]
+
+
+def test_a_corrupted_supported_summary_fails_closed(client, cases, owner):
+    corrupt(
+        owner,
+        "UPDATE runs SET assessment_json=jsonb_set(assessment_json::jsonb,"
+        "'{current_facts,dscr,reported_value}','3.1349'::jsonb)::text WHERE run_id=%s",
+        (cases["approve"]["run_id"],),
+    )
     response = client.get("/cases")
     assert response.status_code == 503
     assert response.json()["detail"] == {

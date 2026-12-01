@@ -185,8 +185,7 @@ def test_assessment_rejection_keeps_original_detail_bytes(name):
 
 
 @pytest.fixture
-def store_client(tmp_path, monkeypatch):
-    monkeypatch.setenv("SPREADLINE_CASE_DB", str(tmp_path / "cases.sqlite3"))
+def store_client(database_url):
     with TestClient(app, raise_server_exceptions=False) as instance:
         yield instance
 
