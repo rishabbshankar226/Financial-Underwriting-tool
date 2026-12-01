@@ -23,7 +23,7 @@ function reason(view: WorkspaceView, analysis: AnalysisState): string {
 const scoreDefinition =
   "The score is the weight share of factors that meet policy. It is illustrative, never changes the outcome, and is not a probability of default.";
 
-/** `.decision strong` holds only the status word; specs and the Streamlit host read it. */
+/** `.decision strong` holds only the status word; browser specs read it. */
 export function DecisionBar({ view }: { view: WorkspaceView }) {
   const { state } = useAnalysis();
   return (

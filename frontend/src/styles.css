@@ -11,14 +11,14 @@
  * roles rather than restyling components. Light is the default; `data-theme="dark"` on .themeRoot
  * (and on <html> in the standalone app) selects dark on screen. Print always uses the light roles.
  *
- * Test hooks (frozen). Browser specs, the Streamlit host specs and the recovery flows select these;
+ * Test hooks (frozen). Browser specs and the recovery flows select these;
  * keep every one when restyling:
  *   .decision strong holds only the status word: APPROVE, REVIEW, DECLINE, UNAVAILABLE, CALCULATING,
  *   LOADING or SAVING. Also .savedContext and its revision strings, .caseRow, .savedEvent,
  *   .scenarioResult, .scenarioComposer, .comparisonContext, .comparisonArchive, .originalComparison,
  *   .originalComparisonJson, .reviewWorkspace, .reviewMetrics, .reviewExport, .replayResult, .memo,
  *   .audit, .metric, .assumption, .caseSource (current file name), .pending, .writeNotice, .conflict,
- *   .hostingNotice, .compatibility pre, [data-focus-fallback], .startScreen, .statusChip, .moreMenu,
+ *   .compatibility pre, [data-focus-fallback], .startScreen, .statusChip, .moreMenu,
  *   .kpiTile and the role=tab names.
  *   Exact texts: "Dated assessment", "Legacy · undated input", "Coverage period: …",
  *   "No applied edits this session.", "Business-only fallback; no guarantor contributions." and
@@ -263,24 +263,6 @@ pre {
 .accessGate form {
   display: grid;
   gap: var(--space-3);
-}
-.hostingNotice {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: var(--space-2) var(--space-6);
-  max-width: 1280px;
-  margin: auto;
-  padding: var(--space-3) var(--space-7);
-  color: var(--on-accent-soft);
-  background: var(--accent-soft);
-  border-bottom: 1px solid var(--accent-border);
-  font-size: var(--fs-12);
-  line-height: 1.6;
-}
-.hostingNotice > span:first-child {
-  letter-spacing: 0.08em;
-  font-weight: 600;
 }
 .workspaceBrand {
   display: flex;
@@ -1600,9 +1582,6 @@ dialog [role="alert"] {
   }
   .trendGrid {
     grid-template-columns: 1fr;
-  }
-  .hostingNotice {
-    padding: var(--space-3) var(--space-5);
   }
   .scenarioFields {
     grid-template-columns: 1fr;

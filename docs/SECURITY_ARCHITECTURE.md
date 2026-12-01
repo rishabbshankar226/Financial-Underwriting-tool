@@ -8,7 +8,9 @@ contract is implemented; [verification](VERIFICATION.md) records its tests.
 
 ASGI authentication runs before request buffering, route parsing, calculations
 and storage dependencies. Every application route requires one Bearer header
-except minimal `GET /health`. Permitted CORS preflight is public; it does not
+except minimal `GET /health` (and, when `SPREADLINE_STATIC_DIR` is configured
+for container hosting, the public UI shell at `GET`/`HEAD` `/` and static bundle
+files under `/assets/`). Permitted CORS preflight is public; it does not
 invoke protected handlers. CORS is not used as authentication. WebSockets are
 refused.
 
@@ -47,8 +49,7 @@ browser extension or host can read page memory and data; authentication does
 not defend against a compromised client or host.
 
 The only durable browser value is the display theme. Local storage key
-`spreadline.theme.v1` holds `light` or `dark` (under the `spreadline.embedded.`
-prefix inside the Streamlit host). It never contains a credential, case data or
+`spreadline.theme.v1` holds `light` or `dark`. It never contains a credential, case data or
 journal content, it is read and written only through `transport.ts`, and an
 unreadable store leaves the page light. Clearing site data resets it.
 
