@@ -7,7 +7,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
  * written only when EASE_LABEL is set; otherwise the task specs are plain regression tests. */
 
 export const EASE_VIEWPORT = { width: 1440, height: 900 };
-export type Host = "standalone" | "streamlit";
+export type Host = "standalone";
 export type TaskId = "T1" | "T2" | "T3" | "T4" | "T5" | "T6";
 
 export const ALPINE_EXCEL = fileURLToPath(
@@ -33,13 +33,6 @@ const CEILINGS: Record<Host, Partial<Record<TaskId, Ceiling>>> = {
     T4: { steps: 3, inputs: 1, controls: 12, wait: 5411 },
     T5: { steps: 3, inputs: 0, controls: 12, wait: 89 },
     T6: { steps: 4, inputs: 2, controls: 12, wait: 112 },
-  },
-  streamlit: {
-    T1: { steps: 2, inputs: 1, controls: 5, wait: 6614 },
-    T2: { steps: 0, inputs: 0, controls: 10, wait: 0 },
-    T3: { steps: 6, inputs: 2, controls: 10, wait: 557 },
-    T4: { steps: 3, inputs: 1, controls: 12, wait: 5331 },
-    T5: { steps: 3, inputs: 0, controls: 12, wait: 292 },
   },
 };
 

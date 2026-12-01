@@ -1,6 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { requestActivity, subscribeRequests } from "../requestActivity";
-import { isEmbeddedWorkspace } from "../transport";
 import {
   storageUnavailable,
   subscribeStorageAvailability,
@@ -40,11 +39,7 @@ export function SessionStatus({ actor }: { actor?: string }) {
   return (
     <>
       <div className="sessionStatus" aria-label="Connection status">
-        <span className="connectionBadge">
-          {isEmbeddedWorkspace()
-            ? "Testing host connected"
-            : "API access verified"}
-        </span>
+        <span className="connectionBadge">API access verified</span>
         <span>
           Operator identity not provided
           {actor ? ` · selected record attributed to ${actor}` : ""}
@@ -57,9 +52,7 @@ export function SessionStatus({ actor }: { actor?: string }) {
           <strong>Stateless Mode Active</strong>
           <p>
             Case persistence is disabled. Commercial assessments and decisions,
-            Consumer Decision, and SBA Screen remain usable through the
-            standalone API. The Streamlit testing bridge supports commercial
-            workflows only.
+            Consumer Decision, and SBA Screen remain usable.
           </p>
         </div>
       )}

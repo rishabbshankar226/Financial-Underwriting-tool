@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { StoredCase } from "./caseContracts";
 import type { StoredComparison } from "./scenarioContracts";
 import { MAX_EXPORT_BYTES, reviewFilename } from "./reviewPackage";
-// Inline so the packaged Streamlit component remains a single public bundle.
+// Inline worker so the production bundle keeps export preparation self-contained.
 import ReviewPackageWorker from "./reviewPackage.worker.ts?worker&inline";
 
 type File = { scope: string; url: string; filename: string; size: number };

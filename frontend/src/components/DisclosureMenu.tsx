@@ -1,8 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 /** A button that shows a panel of plain buttons (the disclosure pattern, not an ARIA menu). Escape closes it
- * and returns focus to the button; a click or focus outside closes it. Outside clicks are found through
- * `composedPath()`, so the menu also works inside the Streamlit host's shadow root. */
+ * and returns focus to the button; a click or focus outside closes it. */
 export function DisclosureMenu({
   label,
   panelLabel,

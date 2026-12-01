@@ -1,8 +1,11 @@
+import mimetypes
+import os
 from collections.abc import Awaitable, Callable
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from starlette.responses import Response
 
 from .analysis_routes import install_analysis_openapi, owns_analysis_json
@@ -24,8 +27,33 @@ from .sba import evaluate_sba, load_size_table
 from .scenario_routes import install_scenario_openapi, owns_scenario_json
 from .scenario_routes import router as scenario_router
 from .schemas import DISCLAIMER, CommercialRequest, ConsumerRequest, Decision, SBACase, SBAScreenResult
+from .static_ui import resolve_ui_asset, static_ui_dir
 
 app = FastAPI(title="Spreadline", version="0.1.0", description=DISCLAIMER)
+
+
+def _cors_origins() -> list[str]:
+    origins = ["http://localhost:5173", "http://127.0.0.1:5173"]
+    for raw in os.environ.get("SPREADLINE_CORS_ORIGINS", "").split(","):
+        origin = raw.strip().rstrip("/")
+        if not origin:
+            continue
+        parsed = urlsplit(origin)
+        if (
+            parsed.username
+            or parsed.password
+            or parsed.path
+            or parsed.query
+            or parsed.fragment
+            or not parsed.hostname
+        ):
+            continue
+        loopback = parsed.hostname in ("localhost", "127.0.0.1", "[::1]")
+        if parsed.scheme == "https" or (parsed.scheme == "http" and loopback):
+            normalized = f"{parsed.scheme}://{parsed.netloc}"
+            if normalized not in origins:
+                origins.append(normalized)
+    return origins
 
 
 @app.middleware("http")
@@ -63,7 +91,7 @@ app.add_middleware(OperatorAuthenticationMiddleware)
 # CORS wraps body limits and validation so rejected requests remain readable.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=_cors_origins(),
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -100,6 +128,38 @@ async def contract_validation_error(request: Request, exc: ContractValidationErr
 @app.get("/health")
 def health() -> JsonObject:
     return {"status": "ok"}
+
+
+@app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+def serve_ui_index() -> FileResponse:
+    root = static_ui_dir()
+    index = resolve_ui_asset(root, "/") if root is not None else None
+    if index is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(
+        index,
+        media_type="text/html",
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@app.api_route("/assets/{asset_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+def serve_ui_asset(asset_path: str) -> FileResponse:
+    root = static_ui_dir()
+    asset = resolve_ui_asset(root, f"/assets/{asset_path}") if root is not None else None
+    if asset is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    media_type, _ = mimetypes.guess_type(asset.name)
+    if asset.suffix in (".js", ".mjs"):
+        media_type = "application/javascript"
+    return FileResponse(
+        asset,
+        media_type=media_type or "application/octet-stream",
+        headers={
+            "Cache-Control": "public, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @app.post("/commercial/assessment/", response_model=CommercialAssessment, include_in_schema=False)

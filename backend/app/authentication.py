@@ -8,6 +8,8 @@ from contextvars import ContextVar
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .static_ui import is_public_ui_request
+
 MIN_TOKEN_LENGTH = 32
 MAX_TOKEN_LENGTH = 4096
 MAX_OPERATOR_LENGTH = 128
@@ -60,6 +62,9 @@ class OperatorAuthenticationMiddleware:
                 await self.app(scope, receive, send)
             return
         if scope["path"] == "/health" and scope["method"] in ("GET", "HEAD"):
+            await self.app(scope, receive, send)
+            return
+        if is_public_ui_request(scope):
             await self.app(scope, receive, send)
             return
         try:
