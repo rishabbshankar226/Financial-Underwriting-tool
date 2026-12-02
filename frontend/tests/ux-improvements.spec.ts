@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { test, expect, type Page } from "@playwright/test";
 import { test as authTest } from "./authenticatedTest";
 import {
+  SELF_ACTOR,
   TEST_API_ORIGIN,
   signIn,
   connectWorkspace,
@@ -93,8 +94,7 @@ authTest("UX-2: Saved-run review reports the actual recorded actor and stale KPI
   await expect(page.locator(".savedContext")).toContainText(snapshot.case_id);
   await openView(page, "audit");
   const review = page.locator(".reviewWorkspace");
-  await expect(review).toContainText(`Actor: ${snapshot.event.actor}`);
-  await expect(review).toContainText("configured credential identity");
+  await expect(review).toContainText(`Recorded by ${SELF_ACTOR}`);
   await expect(review).not.toContainText("prototype demo, unverified");
 
   await page.route("**/commercial/assessment", (route) =>

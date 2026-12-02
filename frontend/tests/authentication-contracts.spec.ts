@@ -17,9 +17,8 @@ import { TEST_API_ORIGIN } from "./testCredentials";
 const USER_A = "0a0a0a0a-0000-4000-8000-00000000000a";
 const USER_B = "0b0b0b0b-0000-4000-8000-00000000000b";
 const TOKEN = "header.payload-for-account-a.signature";
-const tokens = (value: string | null = TOKEN) => async () => value;
 
-function signIn(userId = USER_A, base = TEST_API_ORIGIN, token = tokens(), renew = async () => false): void {
+function signIn(userId = USER_A, base = TEST_API_ORIGIN, token = TOKEN, renew = async () => false): void {
   setAccountSession({ userId, email: `${userId.slice(0, 8)}@example.test` }, base, token, renew);
 }
 
@@ -120,8 +119,7 @@ test("authorized transport carries the current access token and disables redirec
 });
 
 test("a refreshed token is used by the next request without interrupting one in flight", async () => {
-  let current = "first.access.token";
-  signIn(USER_A, TEST_API_ORIGIN, async () => current);
+  signIn(USER_A, TEST_API_ORIGIN, "first.access.token");
   let release!: (response: Response) => void;
   let signal: AbortSignal | undefined;
   const seen: string[] = [];
@@ -131,8 +129,7 @@ test("a refreshed token is used by the next request without interrupting one in 
     return await new Promise<Response>((resolve) => (release = resolve));
   });
   await expect.poll(() => seen.length).toBe(1);
-  current = "second.access.token";
-  signIn(USER_A, TEST_API_ORIGIN, async () => current); // TOKEN_REFRESHED for the same account
+  signIn(USER_A, TEST_API_ORIGIN, "second.access.token"); // TOKEN_REFRESHED for the same account
   expect(signal?.aborted).toBe(false);
   release(new Response("{}"));
   expect((await inFlight).status).toBe(200);
@@ -159,22 +156,24 @@ test("caller authorization cannot override the account token", async () => {
   expect(calls).toBe(0);
 });
 
-test("an ended session signs out before any request is sent", async () => {
-  signIn(USER_A, TEST_API_ORIGIN, tokens(null));
-  let calls = 0;
-  await expect(
-    authenticatedFetch(`${TEST_API_ORIGIN}/cases`, {}, async () => {
-      calls++;
-      return new Response("{}");
-    }),
-  ).rejects.toThrow("session ended");
-  expect(calls).toBe(0);
+test("a session without an access token is refused", () => {
+  expect(() => signIn(USER_A, TEST_API_ORIGIN, "")).toThrow("no access token");
   expect(authenticationState().connected).toBe(false);
+});
+
+test("the transport starts synchronously, so a write is on the wire before start() returns", () => {
+  signIn();
+  let calls = 0;
+  void authenticatedFetch(`${TEST_API_ORIGIN}/cases`, {}, async () => {
+    calls++;
+    return new Response("{}");
+  });
+  expect(calls).toBe(1);
 });
 
 test("a rejected session renews once and is never resent automatically", async () => {
   let renewals = 0;
-  signIn(USER_A, TEST_API_ORIGIN, tokens(), async () => {
+  signIn(USER_A, TEST_API_ORIGIN, TOKEN, async () => {
     renewals++;
     return true;
   });

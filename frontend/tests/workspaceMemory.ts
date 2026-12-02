@@ -33,10 +33,12 @@ export async function writeWorkspaceMemory(
 export async function browserWorkspaceValues(
   page: Page,
 ): Promise<{ local: [string, string][]; session: [string, string][] }> {
-  // The one permitted entry is supabase-js's tab-scoped sign-in session (`sb-<project>-auth-token`);
-  // everything else proves the workspace keeps case data out of browser storage.
+  // The permitted entries are the tab's sign-in session (`sb-spreadline-<tab>-auth-token`) and the random
+  // tab id that names it (`spreadline.tab.v1`); everything else proves case data stays out of browser storage.
   return page.evaluate(() => ({
     local: Object.entries(localStorage),
-    session: Object.entries(sessionStorage).filter(([key]) => !/^sb-.+-auth-token$/.test(key)),
+    session: Object.entries(sessionStorage).filter(
+      ([key]) => !/^sb-.+-auth-token$/.test(key) && key !== "spreadline.tab.v1",
+    ),
   }));
 }
