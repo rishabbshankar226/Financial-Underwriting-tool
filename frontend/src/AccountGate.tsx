@@ -9,6 +9,7 @@ import {
   setAccountSession,
   subscribeAuthentication,
 } from "./authentication";
+import { GateShowcase } from "./components/GateShowcase";
 import { Deadline } from "./components/SessionStatus";
 import { returnUrl, supabase, supabaseConfig } from "./supabase";
 
@@ -31,6 +32,65 @@ const titles: Record<Mode, string> = {
   resetSent: "Check your email",
   recovery: "Choose a new password",
 };
+
+function EmailIcon() {
+  return (
+    <svg
+      className="gateInputIcon"
+      viewBox="0 0 20 20"
+      width="16"
+      height="16"
+      fill="none"
+      aria-hidden="true"
+    >
+      <rect x="2.5" y="4.5" width="15" height="11" rx="2" stroke="currentColor" strokeWidth="1.5" />
+      <path
+        d="m3.5 6 6.5 4.75L16.5 6"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function LockIcon() {
+  return (
+    <svg
+      className="gateInputIcon"
+      viewBox="0 0 20 20"
+      width="16"
+      height="16"
+      fill="none"
+      aria-hidden="true"
+    >
+      <rect x="4" y="9" width="12" height="8" rx="2" stroke="currentColor" strokeWidth="1.5" />
+      <path
+        d="M7 9V6.5a3 3 0 0 1 6 0V9"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function SubmitArrow() {
+  return (
+    <span className="gateSubmitIcon" aria-hidden="true">
+      <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+        <path
+          d="M3.5 8h9m0 0L9 4.5M12.5 8 9 11.5"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </span>
+  );
+}
 
 type ArrivalLink = { problem: string; recovery: boolean };
 let arrival: ArrivalLink | null = null;
@@ -268,145 +328,267 @@ export default function AccountGate() {
 
   return (
     <main className="accessGate">
-      <section className="panel" aria-labelledby="access-title" aria-busy={checking || busy}>
-        <div className="eyebrow">SPREADLINE / ACCOUNT</div>
-        <h1 id="access-title">{titles[mode]}</h1>
-        {!configured ? (
-          <p role="alert">
-            Sign-in is not configured for this build. The operator must set
-            VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.
-          </p>
-        ) : checking ? (
-          <p role="status">Checking for an existing sign-in…</p>
-        ) : mode === "checkEmail" || mode === "resetSent" ? (
-          <>
-            <p>
-              {mode === "checkEmail"
-                ? `If ${email || "that address"} can be used, we sent a confirmation link to it. Open the link to finish creating your account; it signs you in.`
-                : `If ${email || "that address"} has an account, we sent a password reset link to it. Open the link to choose a new password.`}
-            </p>
-            {notice && <p role="status">{notice}</p>}
-            {error && <p role="alert">{error}</p>}
-            <div className="gateActions">
-              {mode === "checkEmail" && (
-                <button type="button" onClick={() => void resend()}>
-                  Send the link again
-                </button>
-              )}
-              <button type="button" className="primary" onClick={() => go("signIn")}>
-                Back to sign in
-              </button>
-            </div>
-          </>
-        ) : (
-          <>
-            {mode === "signIn" && (
-              <p>
-                Saved cases belong to your account; nobody else can open them.
-                Closing this tab signs you out. A save still waiting for
-                confirmation stays here for you to review after you sign back in.
-              </p>
-            )}
-            {mode === "signUp" && (
-              <p>We will email you a link to confirm the address before your first sign-in.</p>
-            )}
-            {mode === "forgot" && (
-              <p>Enter your account email and we will send you a link to choose a new password.</p>
-            )}
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (!busy) void submit();
-              }}
+      <div className="gateBackdrop" aria-hidden="true">
+        <div className="gateGlow gateGlowPrimary" />
+        <div className="gateGlow gateGlowSecondary" />
+        <div className="gateLedgerGrid" />
+        <svg className="gateGrain" width="100%" height="100%">
+          <filter id="gate-noise-filter">
+            <feTurbulence
+              type="fractalNoise"
+              baseFrequency="0.82"
+              numOctaves="3"
+              stitchTiles="stitch"
+            />
+          </filter>
+          <rect width="100%" height="100%" filter="url(#gate-noise-filter)" />
+        </svg>
+      </div>
+
+      <div className="gateContainer">
+        <div className="gateMobileBrand" aria-hidden="true">
+          <div className="gateBrandMark">
+            <svg viewBox="0 0 24 24" width="20" height="20">
+              <path d="M2 5h13v4H2zm7 5h13v4H9zM2 15h13v4H2z" fill="currentColor" />
+            </svg>
+          </div>
+          <div className="gateBrandText">
+            <span className="gateWordmark">Spreadline</span>
+            <span className="gateBrandScope">Credit underwriting workbench</span>
+          </div>
+        </div>
+
+        <GateShowcase />
+
+        <div className="gateAuthColumn">
+          <div className="gateBezel">
+            <section
+              className="gateVault"
+              aria-labelledby="access-title"
+              aria-busy={checking || busy}
             >
-              {asksEmail && (
+              <header className="gateHeader">
+                <div className="eyebrow gateEyebrow">
+                  <span className="gateEyebrowDot" aria-hidden="true" />
+                  <span>SPREADLINE / ACCOUNT</span>
+                </div>
+                <h1 id="access-title">{titles[mode]}</h1>
+              </header>
+
+              {!configured ? (
+                <p className="gateAlert" role="alert">
+                  Sign-in is not configured for this build. The operator must set
+                  VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.
+                </p>
+              ) : checking ? (
+                <div className="gateChecking" role="status">
+                  <span className="gateCheckingPulse" aria-hidden="true" />
+                  <p>Checking for an existing sign-in…</p>
+                </div>
+              ) : mode === "checkEmail" || mode === "resetSent" ? (
                 <>
-                  <label htmlFor="account-email">Email</label>
-                  <input
-                    id="account-email"
-                    type="email"
-                    autoComplete="email"
-                    spellCheck={false}
-                    autoFocus
-                    required
-                    maxLength={254}
-                    value={email}
-                    onChange={(event) => setEmail(event.target.value.trim())}
-                    disabled={busy}
-                  />
-                </>
-              )}
-              {asksPassword && (
-                <>
-                  <label htmlFor="account-password">
-                    {mode === "signIn" ? "Password" : "New password"}
-                  </label>
-                  <input
-                    id="account-password"
-                    type="password"
-                    autoComplete={mode === "signIn" ? "current-password" : "new-password"}
-                    required
-                    minLength={mode === "signIn" ? 1 : MIN_PASSWORD}
-                    maxLength={MAX_PASSWORD}
-                    value={password}
-                    aria-describedby={mode === "signIn" ? undefined : "password-help"}
-                    onChange={(event) => setPassword(event.target.value)}
-                    disabled={busy}
-                  />
-                  {mode !== "signIn" && (
-                    <small id="password-help">
-                      {MIN_PASSWORD} to {MAX_PASSWORD} characters
-                    </small>
+                  <p className="gateLead">
+                    {mode === "checkEmail"
+                      ? `If ${email || "that address"} can be used, we sent a confirmation link to it. Open the link to finish creating your account; it signs you in.`
+                      : `If ${email || "that address"} has an account, we sent a password reset link to it. Open the link to choose a new password.`}
+                  </p>
+                  {notice && (
+                    <p className="gateNotice" role="status">
+                      {notice}
+                    </p>
                   )}
-                </>
-              )}
-              {asksConfirmation && (
-                <>
-                  <label htmlFor="account-password-confirmation">Confirm new password</label>
-                  <input
-                    id="account-password-confirmation"
-                    type="password"
-                    autoComplete="new-password"
-                    required
-                    maxLength={MAX_PASSWORD}
-                    value={confirmation}
-                    onChange={(event) => setConfirmation(event.target.value)}
-                    disabled={busy}
-                  />
-                </>
-              )}
-              {(error || access.message) && <p role="alert">{error || access.message}</p>}
-              {notice && <p role="status">{notice}</p>}
-              <Deadline startedAt={startedAt} />
-              <button className="primary" type="submit" aria-busy={busy}>
-                {action[mode]}
-              </button>
-            </form>
-            <div className="gateActions">
-              {mode === "signIn" && (
-                <>
-                  <button type="button" onClick={() => go("signUp")}>
-                    Create an account
-                  </button>
-                  <button type="button" onClick={() => go("forgot")}>
-                    Forgot password?
-                  </button>
-                  {error.startsWith("Confirm your email") && email && (
-                    <button type="button" onClick={() => void resend()}>
-                      Send the confirmation link again
+                  {error && (
+                    <p className="gateAlert" role="alert">
+                      {error}
+                    </p>
+                  )}
+                  <div className="gateActions gateActionsStack">
+                    {mode === "checkEmail" && (
+                      <button
+                        type="button"
+                        className="gateSecondaryBtn"
+                        onClick={() => void resend()}
+                      >
+                        Send the link again
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="primary gateSubmit"
+                      onClick={() => go("signIn")}
+                    >
+                      <span>Back to sign in</span>
+                      <SubmitArrow />
                     </button>
-                  )}
+                  </div>
                 </>
+              ) : (
+                <div className="gateModeBody" key={mode}>
+                  {mode === "signIn" && (
+                    <p className="gateLead">
+                      Saved cases belong to your account; nobody else can open them.
+                      Closing this tab signs you out. A save still waiting for
+                      confirmation stays here for you to review after you sign back in.
+                    </p>
+                  )}
+                  {mode === "signUp" && (
+                    <p className="gateLead">
+                      We will email you a link to confirm the address before your first sign-in.
+                    </p>
+                  )}
+                  {mode === "forgot" && (
+                    <p className="gateLead">
+                      Enter your account email and we will send you a link to choose a new password.
+                    </p>
+                  )}
+                  {mode === "recovery" && (
+                    <p className="gateLead">
+                      Choose a new password for your account to reopen your workspace.
+                    </p>
+                  )}
+                  <form
+                    className="gateForm"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      if (!busy) void submit();
+                    }}
+                  >
+                    {asksEmail && (
+                      <div className="gateField">
+                        <label htmlFor="account-email">Email</label>
+                        <div className="gateInputWrap">
+                          <EmailIcon />
+                          <input
+                            id="account-email"
+                            type="email"
+                            autoComplete="email"
+                            spellCheck={false}
+                            autoFocus
+                            required
+                            maxLength={254}
+                            value={email}
+                            onChange={(event) => setEmail(event.target.value.trim())}
+                            disabled={busy}
+                          />
+                        </div>
+                      </div>
+                    )}
+                    {asksPassword && (
+                      <div className="gateField">
+                        <label htmlFor="account-password">
+                          {mode === "signIn" ? "Password" : "New password"}
+                        </label>
+                        <div className="gateInputWrap">
+                          <LockIcon />
+                          <input
+                            id="account-password"
+                            type="password"
+                            autoComplete={mode === "signIn" ? "current-password" : "new-password"}
+                            required
+                            minLength={mode === "signIn" ? 1 : MIN_PASSWORD}
+                            maxLength={MAX_PASSWORD}
+                            value={password}
+                            aria-describedby={mode === "signIn" ? undefined : "password-help"}
+                            onChange={(event) => setPassword(event.target.value)}
+                            disabled={busy}
+                          />
+                        </div>
+                        {mode !== "signIn" && (
+                          <small id="password-help" className="gateHelp">
+                            {MIN_PASSWORD} to {MAX_PASSWORD} characters
+                          </small>
+                        )}
+                      </div>
+                    )}
+                    {asksConfirmation && (
+                      <div className="gateField">
+                        <label htmlFor="account-password-confirmation">Confirm new password</label>
+                        <div className="gateInputWrap">
+                          <LockIcon />
+                          <input
+                            id="account-password-confirmation"
+                            type="password"
+                            autoComplete="new-password"
+                            required
+                            maxLength={MAX_PASSWORD}
+                            value={confirmation}
+                            onChange={(event) => setConfirmation(event.target.value)}
+                            disabled={busy}
+                          />
+                        </div>
+                      </div>
+                    )}
+                    {(error || access.message) && (
+                      <p className="gateAlert" role="alert">
+                        {error || access.message}
+                      </p>
+                    )}
+                    {notice && (
+                      <p className="gateNotice" role="status">
+                        {notice}
+                      </p>
+                    )}
+                    <Deadline startedAt={startedAt} />
+                    <button className="primary gateSubmit" type="submit" aria-busy={busy}>
+                      <span>{action[mode]}</span>
+                      <SubmitArrow />
+                    </button>
+                  </form>
+                  {mode !== "recovery" && (
+                    <>
+                      <div className="gateDivider" aria-hidden="true" />
+                      <div className="gateActions">
+                        {mode === "signIn" && (
+                          <>
+                            <button
+                              type="button"
+                              className="gateSecondaryBtn"
+                              onClick={() => go("signUp")}
+                            >
+                              Create an account
+                            </button>
+                            <button
+                              type="button"
+                              className="gateSecondaryBtn"
+                              onClick={() => go("forgot")}
+                            >
+                              Forgot password?
+                            </button>
+                            {error.startsWith("Confirm your email") && email && (
+                              <button
+                                type="button"
+                                className="gateSecondaryBtn gateActionFull"
+                                onClick={() => void resend()}
+                              >
+                                Send the confirmation link again
+                              </button>
+                            )}
+                          </>
+                        )}
+                        {(mode === "signUp" || mode === "forgot") && (
+                          <button
+                            type="button"
+                            className="gateSecondaryBtn gateActionFull"
+                            onClick={() => go("signIn")}
+                          >
+                            I already have an account
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
               )}
-              {(mode === "signUp" || mode === "forgot") && (
-                <button type="button" onClick={() => go("signIn")}>
-                  I already have an account
-                </button>
-              )}
-            </div>
-          </>
-        )}
-      </section>
+
+              <footer className="gateVaultFooter">
+                <span>Tab-scoped session</span>
+                <span aria-hidden="true">·</span>
+                <span>Synthetic data only</span>
+              </footer>
+            </section>
+          </div>
+        </div>
+      </div>
     </main>
   );
 }

@@ -51,6 +51,9 @@
   --font-sans:
     Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
     "Helvetica Neue", Arial, sans-serif;
+  --font-display:
+    "Avenir Next", "SF Pro Display", "Segoe UI Variable Display",
+    ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 
@@ -111,6 +114,35 @@
   --shadow-dialog:
     0 16px 40px rgb(20 32 27 / 0.18), 0 2px 6px rgb(20 32 27 / 0.08);
   --backdrop: rgb(20 32 27 / 0.45);
+  --gate-glow-primary: radial-gradient(62% 56% at 14% 12%, rgb(13 104 69 / 0.14), transparent 72%);
+  --gate-glow-secondary: radial-gradient(54% 52% at 86% 84%, rgb(44 86 131 / 0.09), transparent 70%);
+  --gate-grid-line: rgb(13 104 69 / 0.055);
+  --gate-grain-opacity: 0.03;
+  --gate-bezel-bg: rgb(20 32 27 / 0.04);
+  --gate-bezel-ring: rgb(20 32 27 / 0.09);
+  --gate-vault-bg: rgb(255 255 255 / 0.94);
+  --gate-vault-highlight: rgb(255 255 255 / 0.9);
+  --gate-vault-shadow:
+    0 24px 56px -12px rgb(16 36 27 / 0.14),
+    0 4px 14px -2px rgb(16 36 27 / 0.06);
+  --gate-specimen-shell: rgb(20 32 27 / 0.038);
+  --gate-specimen-ring: rgb(20 32 27 / 0.09);
+  --gate-specimen-bg: #ffffff;
+  --gate-specimen-shadow:
+    0 22px 48px -14px rgb(16 36 27 / 0.13),
+    0 2px 8px rgb(16 36 27 / 0.05);
+  --gate-seal-bg: #14201b;
+  --gate-seal-text: #eef3f0;
+  --gate-seal-accent: #8de0bb;
+  --gate-seal-border: rgb(255 255 255 / 0.14);
+  --gate-hairline: rgb(20 32 27 / 0.1);
+  --gate-input-ring: rgb(13 104 69 / 0.16);
+  --gate-submit-shadow:
+    0 10px 24px -6px rgb(13 104 69 / 0.42),
+    inset 0 1px 0 rgb(255 255 255 / 0.22);
+  --gate-submit-icon-bg: rgb(255 255 255 / 0.16);
+  --gate-pill-bg: rgb(13 104 69 / 0.075);
+  --gate-pill-border: rgb(13 104 69 / 0.2);
 }
 
 @media screen {
@@ -170,6 +202,35 @@
     --ebitda-text: #bce8d2;
     --shadow-dialog: 0 16px 40px rgb(0 0 0 / 0.5);
     --backdrop: rgb(0 0 0 / 0.72);
+    --gate-glow-primary: radial-gradient(62% 58% at 14% 12%, rgb(141 224 187 / 0.13), transparent 72%);
+    --gate-glow-secondary: radial-gradient(54% 52% at 88% 84%, rgb(67 124 99 / 0.12), transparent 70%);
+    --gate-grid-line: rgb(141 224 187 / 0.055);
+    --gate-grain-opacity: 0.035;
+    --gate-bezel-bg: rgb(255 255 255 / 0.035);
+    --gate-bezel-ring: rgb(255 255 255 / 0.1);
+    --gate-vault-bg: rgb(16 20 25 / 0.94);
+    --gate-vault-highlight: rgb(255 255 255 / 0.09);
+    --gate-vault-shadow:
+      0 28px 64px -12px rgb(0 0 0 / 0.65),
+      0 4px 14px rgb(0 0 0 / 0.35);
+    --gate-specimen-shell: rgb(255 255 255 / 0.03);
+    --gate-specimen-ring: rgb(255 255 255 / 0.09);
+    --gate-specimen-bg: #11161c;
+    --gate-specimen-shadow:
+      0 26px 56px -14px rgb(0 0 0 / 0.6),
+      0 2px 10px rgb(0 0 0 / 0.3);
+    --gate-seal-bg: #17231e;
+    --gate-seal-text: #eef1f4;
+    --gate-seal-accent: #8de0bb;
+    --gate-seal-border: rgb(141 224 187 / 0.28);
+    --gate-hairline: rgb(255 255 255 / 0.09);
+    --gate-input-ring: rgb(141 224 187 / 0.2);
+    --gate-submit-shadow:
+      0 12px 28px -6px rgb(141 224 187 / 0.25),
+      inset 0 1px 0 rgb(255 255 255 / 0.35);
+    --gate-submit-icon-bg: rgb(16 41 31 / 0.14);
+    --gate-pill-bg: rgb(141 224 187 / 0.09);
+    --gate-pill-border: rgb(141 224 187 / 0.24);
   }
 }
 
@@ -256,9 +317,18 @@ pre {
 
 /* 3. Shell, start screen, menu and tabs -------------------------------------------------------- */
 
-.accessGate {
-  max-width: 620px;
-  padding-top: 12vh;
+main.accessGate {
+  position: relative;
+  max-width: none;
+  width: 100%;
+  min-height: 100dvh;
+  margin: 0;
+  padding: clamp(20px, 3.8vh, 48px) clamp(16px, 4vw, 48px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow-x: clip;
+  isolation: isolate;
 }
 .accessGate form {
   display: grid;
@@ -658,7 +728,34 @@ dialog textarea,
   font: inherit;
 }
 .accessGate input {
-  padding: var(--space-3);
+  padding: 12px 14px 12px 42px;
+  min-height: 46px;
+  border-color: var(--gate-hairline);
+  border-radius: 10px;
+  transition:
+    border-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.accessGate input:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+.accessGate input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--gate-input-ring);
+}
+.accessGate input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+  box-shadow: 0 0 0 4px var(--gate-input-ring);
+}
+.accessGate input:-webkit-autofill,
+.accessGate input:-webkit-autofill:hover,
+.accessGate input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--text);
+  box-shadow: 0 0 0 1000px var(--input-bg) inset;
+  transition: background-color 5000s ease-in-out 0s;
 }
 
 /* 5. Notices and states ------------------------------------------------------------------------ */
@@ -2359,9 +2456,714 @@ textarea {
   color: var(--muted);
 }
 
-.gateActions {
+/* 16. Immersive Sign-In Entry Stage ------------------------------------------------------------ */
+
+.gateBackdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  overflow: hidden;
+}
+.gateGlow {
+  position: absolute;
+  inset: -10%;
+}
+.gateGlowPrimary {
+  background: var(--gate-glow-primary);
+}
+.gateGlowSecondary {
+  background: var(--gate-glow-secondary);
+}
+.gateLedgerGrid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, var(--gate-grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--gate-grid-line) 1px, transparent 1px);
+  background-size: 64px 44px;
+  mask-image: radial-gradient(ellipse 85% 75% at 38% 46%, #000 18%, transparent 82%);
+  -webkit-mask-image: radial-gradient(ellipse 85% 75% at 38% 46%, #000 18%, transparent 82%);
+}
+.gateGrain {
+  position: absolute;
+  inset: 0;
+  opacity: var(--gate-grain-opacity);
+}
+.gateContainer {
+  width: 100%;
+  max-width: 1200px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.18fr) minmax(360px, 448px);
+  align-items: center;
+  gap: clamp(28px, 4.5vw, 72px);
+}
+.gateMobileBrand {
+  display: none;
+  align-items: center;
+  gap: var(--space-3);
+}
+.gateShowcase {
+  min-width: 0;
+  display: grid;
+  gap: clamp(14px, 2.1vh, 22px);
+  animation: gateRise 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.gateBrandRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.gateBrandMark {
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+  box-shadow: inset 0 1px 0 var(--gate-vault-highlight);
+  flex-shrink: 0;
+}
+.gateBrandText {
+  display: grid;
+  gap: 2px;
+}
+.gateWordmark {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  line-height: 1.1;
+  color: var(--text);
+}
+.gateBrandScope {
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.gateHero {
+  display: grid;
+  gap: var(--space-3);
+}
+.gateHeroTitle {
+  margin: 0;
+  max-width: 15ch;
+  font-family: var(--font-display);
+  font-size: clamp(32px, 3.6vw, 46px);
+  font-weight: 600;
+  letter-spacing: -0.038em;
+  line-height: 1.06;
+  color: var(--text);
+  text-wrap: balance;
+}
+.gateHeroLead {
+  margin: 0;
+  max-width: 50ch;
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+.gateSpecimenStage {
+  position: relative;
+  padding-bottom: 18px;
+  animation: gateRise 480ms cubic-bezier(0.22, 1, 0.36, 1) 70ms both;
+}
+.gateSpecimenShell {
+  padding: 7px;
+  border-radius: 22px;
+  background: var(--gate-specimen-shell);
+  border: 1px solid var(--gate-specimen-ring);
+}
+.gateSpecimenCore {
+  border-radius: 16px;
+  background: var(--gate-specimen-bg);
+  border: 1px solid var(--gate-hairline);
+  box-shadow:
+    inset 0 1px 0 var(--gate-vault-highlight),
+    var(--gate-specimen-shadow);
+  padding: 15px 18px 14px;
+  display: grid;
+  gap: 12px;
+}
+.gateSpecimenTop {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2) var(--space-3);
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--gate-hairline);
+}
+.gateSpecimenIdentity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.gateSpecimenDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  flex-shrink: 0;
+}
+.gateSpecimenBorrower {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+.gateSpecimenTag {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--gate-pill-bg);
+  border: 1px solid var(--gate-pill-border);
+  color: var(--accent);
+}
+.gateSpecimenPrecision {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--subtle);
+}
+.gateLedger {
+  display: grid;
+  border: 1px solid var(--gate-hairline);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.gateLedgerHead,
+.gateLedgerRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) repeat(3, minmax(0, 0.85fr));
+  gap: 8px;
+  align-items: center;
+  padding: 7px 12px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.gateLedgerHead {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--subtle);
+  background: var(--sunken);
+  border-bottom: 1px solid var(--gate-hairline);
+}
+.gateLedgerHead span:not(:first-child),
+.gateLedgerRow span:not(:first-child) {
+  text-align: right;
+  white-space: nowrap;
+}
+.gateLedgerRow {
+  color: var(--muted);
+  border-bottom: 1px solid var(--rule);
+  transition: background-color 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.gateLedgerRow:last-child {
+  border-bottom: 0;
+}
+@media (hover: hover) {
+  .gateLedgerRow:not(.gateLedgerHighlight):hover {
+    background: var(--sunken);
+  }
+}
+.gateLedgerRow span:first-child {
+  color: var(--text);
+  font-weight: 500;
+}
+.gateLedgerBand {
+  background: var(--band);
+}
+.gateLedgerHighlight {
+  background: var(--ebitda-bg);
+  color: var(--ebitda-text);
+  font-weight: 600;
+}
+.gateLedgerHighlight span:first-child {
+  color: var(--ebitda-text);
+  font-weight: 600;
+}
+.gateChartBlock {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px 6px;
+  border-radius: 10px;
+  background: var(--sunken);
+  border: 1px solid var(--gate-hairline);
+}
+.gateChartMeta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: 11px;
+  color: var(--subtle);
+}
+.gateChartMeta strong {
+  font-size: 12px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.gateChartSvg {
+  width: 100%;
+  height: 46px;
+  display: block;
+  color: var(--accent);
+  overflow: visible;
+}
+.gateFloorLine {
+  stroke: var(--rule-strong);
+  stroke-width: 1.25;
+  stroke-dasharray: 4 4;
+}
+.gateCurvePath {
+  stroke: currentColor;
+  stroke-width: 2.25;
+  stroke-linecap: round;
+  stroke-dasharray: 420;
+  stroke-dashoffset: 0;
+  animation: gateDrawCurve 750ms cubic-bezier(0.22, 1, 0.36, 1) 180ms both;
+}
+.gateCurveNode {
+  fill: var(--surface);
+  stroke: currentColor;
+  stroke-width: 2;
+}
+.gateCurveNodeActive {
+  fill: currentColor;
+  stroke: var(--surface);
+  stroke-width: 2;
+}
+.gateMetricStrip {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.gateMetricItem {
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--sunken);
+  border: 1px solid var(--gate-hairline);
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), border-color 240ms ease;
+}
+@media (hover: hover) {
+  .gateMetricItem:hover {
+    transform: translateY(-1px);
+    border-color: var(--accent-border);
+  }
+}
+.gateMetricItem dt {
+  font-size: 11px;
+  color: var(--subtle);
+  margin-bottom: 3px;
+}
+.gateMetricItem dd {
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+.gateMetricItem strong {
+  font-size: 16px;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+.gateMetricBadge {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--positive);
+}
+.gateSeal {
+  position: relative;
+  z-index: 2;
+  width: max-content;
+  max-width: 100%;
+  margin: -14px 0 0 22px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--gate-seal-bg);
+  color: var(--gate-seal-text);
+  border: 1px solid var(--gate-seal-border);
+  box-shadow: var(--gate-specimen-shadow);
+  font-size: 11px;
+}
+.gateSealCode {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--gate-seal-accent);
+}
+.gateSealLabel {
+  opacity: 0.92;
+}
+.gateAssurances {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  font-size: 12px;
+  color: var(--subtle);
+}
+.gateAssurances li {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.gateAssurances li::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.gateAuthColumn {
+  min-width: 0;
+  animation: gateRise 440ms cubic-bezier(0.22, 1, 0.36, 1) 40ms both;
+}
+.gateBezel {
+  padding: 7px;
+  border-radius: 24px;
+  background: var(--gate-bezel-bg);
+  border: 1px solid var(--gate-bezel-ring);
+}
+.gateVault {
+  border-radius: 18px;
+  background: var(--gate-vault-bg);
+  border: 1px solid var(--gate-hairline);
+  box-shadow:
+    inset 0 1px 0 var(--gate-vault-highlight),
+    var(--gate-vault-shadow);
+  padding: clamp(24px, 3vw, 34px);
+}
+.gateHeader {
+  margin-bottom: var(--space-3);
+}
+.gateEyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.gateEyebrowDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.gateVault h1 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(26px, 2.3vw, 30px);
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+  color: var(--text);
+}
+.gateModeBody {
+  animation: gateModeFade 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes gateModeFade {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.gateLead {
+  margin: 0 0 var(--space-4);
+  font-size: 13.5px;
+  line-height: 1.58;
+  color: var(--muted);
+}
+.gateField {
+  display: grid;
+  gap: 6px;
+}
+.gateField label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.gateInputWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.gateInputIcon {
+  position: absolute;
+  left: 14px;
+  color: var(--subtle);
+  pointer-events: none;
+  transition: color 200ms ease;
+}
+.gateInputWrap:focus-within .gateInputIcon {
+  color: var(--accent);
+}
+.gateHelp {
+  color: var(--subtle);
+  font-size: 12px;
+}
+.gateAlert,
+.gateNotice {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.gateAlert {
+  background: var(--negative-soft);
+  border: 1px solid var(--negative-border);
+  border-left: 4px solid var(--negative);
+  color: var(--negative);
+}
+.gateNotice {
+  background: var(--info-soft);
+  border: 1px solid var(--info-border);
+  border-left: 4px solid var(--info);
+  color: var(--info);
+}
+.gateChecking {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: 10px;
+  background: var(--sunken);
+  border: 1px solid var(--gate-hairline);
+}
+.gateChecking p {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--text);
+}
+.gateCheckingPulse {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: gatePulse 1.3s ease-in-out infinite;
+  flex-shrink: 0;
+}
+.gateSubmit {
+  width: 100%;
+  min-height: 48px;
+  margin-top: var(--space-1);
+  padding: 8px 10px 8px 18px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  font-size: 15px;
+  box-shadow: var(--gate-submit-shadow);
+  transition:
+    transform 220ms cubic-bezier(0.32, 0.72, 0, 1),
+    background-color 220ms cubic-bezier(0.32, 0.72, 0, 1),
+    border-color 220ms cubic-bezier(0.32, 0.72, 0, 1),
+    box-shadow 220ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+.gateSubmitIcon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--gate-submit-icon-bg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform 240ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+@media (hover: hover) {
+  .gateSubmit:hover:not(:disabled) {
+    transform: translateY(-1px);
+  }
+  .gateSubmit:hover:not(:disabled) .gateSubmitIcon {
+    transform: translateX(2px);
+  }
+}
+.gateSubmit:active:not(:disabled) {
+  transform: scale(0.985);
+}
+.gateDivider {
+  height: 1px;
+  margin: var(--space-4) 0 var(--space-3);
+  background: var(--gate-hairline);
+}
+.gateActions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+  margin-top: 0;
+}
+.gateActionsStack {
+  grid-template-columns: minmax(0, 1fr);
   margin-top: var(--space-4);
+}
+.gateSecondaryBtn {
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 500;
+  border-color: var(--gate-hairline);
+  background: var(--sunken);
+  color: var(--text);
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    transform 180ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+@media (hover: hover) {
+  .gateSecondaryBtn:hover {
+    background: var(--control-hover);
+    border-color: var(--border-strong);
+  }
+}
+.gateSecondaryBtn:active {
+  transform: scale(0.985);
+}
+.gateActionFull {
+  grid-column: 1 / -1;
+}
+.gateVaultFooter {
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--gate-hairline);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--subtle);
+}
+@keyframes gateRise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes gateDrawCurve {
+  from {
+    stroke-dashoffset: 420;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes gatePulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+@media (max-width: 960px) {
+  main.accessGate {
+    align-items: start;
+    padding: var(--space-5) var(--space-4) var(--space-7);
+  }
+  .gateContainer {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 540px;
+    gap: var(--space-6);
+  }
+  .gateMobileBrand {
+    display: flex;
+    order: 1;
+  }
+  .gateAuthColumn {
+    order: 2;
+  }
+  .gateShowcase {
+    order: 3;
+  }
+  .gateShowcase .gateBrandRow {
+    display: none;
+  }
+  .gateHeroTitle {
+    max-width: 22ch;
+    font-size: 28px;
+  }
+}
+@media (max-width: 600px) {
+  main.accessGate {
+    padding: var(--space-4) var(--space-4) var(--space-6);
+  }
+  .gateBezel,
+  .gateSpecimenShell {
+    padding: 5px;
+    border-radius: 18px;
+  }
+  .gateVault {
+    padding: 20px 18px;
+    border-radius: 14px;
+  }
+  .gateSpecimenCore {
+    padding: 14px;
+    border-radius: 14px;
+  }
+  .gateLedgerHead,
+  .gateLedgerRow {
+    grid-template-columns: minmax(0, 1.2fr) repeat(3, minmax(0, 0.85fr));
+    padding: 6px 8px;
+    font-size: 11px;
+    gap: 4px;
+  }
+  .gateMetricStrip {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .gateActions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .gateSeal {
+    margin: -12px 0 0 12px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .gateShowcase,
+  .gateSpecimenStage,
+  .gateAuthColumn,
+  .gateModeBody,
+  .gateCurvePath,
+  .gateCheckingPulse {
+    animation: none !important;
+  }
+}
+@media print {
+  .gateBackdrop,
+  .gateShowcase,
+  .gateMobileBrand {
+    display: none;
+  }
 }
