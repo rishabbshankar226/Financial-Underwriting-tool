@@ -1,16 +1,15 @@
-/** Account sessions. Requests are bound to one API origin and carry the account's current access token,
- * read per request so a background token refresh never interrupts work in flight. */
+/** Account sessions. Requests are bound to one API origin and carry the account's current access token.
+ * The token is kept here and replaced in place when Supabase refreshes it, so a refresh never interrupts
+ * work in flight and every request is sent without waiting on the auth client. */
 import { clearSelectionHints, pageJournal } from "./memoryStorage";
 
 export type Account = { userId: string; email: string | null };
-/** Returns the current access token, or null when the account session has ended. */
-export type TokenSource = () => Promise<string | null>;
 /** Tries once to renew the session after the API rejected it; resolves whether that worked. */
 export type SessionRenewal = () => Promise<boolean>;
 type Session = Account & {
   origin: string;
   controller: AbortController;
-  token: TokenSource;
+  token: string;
   renew: SessionRenewal;
 };
 type AccessState = {
@@ -71,11 +70,12 @@ export const authenticationState = (): AccessState => state;
 export function setAccountSession(
   account: Account,
   base: string,
-  token: TokenSource,
+  token: string,
   renew: SessionRenewal = async () => false,
 ): void {
   if (!UUID.test(account.userId))
     throw new Error("The sign-in service returned an invalid account.");
+  if (!token) throw new Error("The sign-in service returned no access token.");
   const origin = apiUrl(base).origin;
   if (session && session.userId === account.userId && session.origin === origin) {
     // Same account (for example a token refresh): update in place so requests in flight,
@@ -122,14 +122,7 @@ export async function authenticatedFetch(
   const headers = new Headers(init.headers);
   if (headers.has("Authorization"))
     throw new Error("Caller-supplied authorization is not accepted.");
-  const token = await current.token();
-  if (current !== session || current.controller.signal.aborted)
-    throw new Error("The account session changed; review any pending write before retrying.");
-  if (!token) {
-    clearAccountSession(SESSION_ENDED);
-    throw new Error(SESSION_ENDED);
-  }
-  headers.set("Authorization", `Bearer ${token}`);
+  headers.set("Authorization", `Bearer ${current.token}`);
   const signals = [
     current.controller.signal,
     AbortSignal.timeout(REQUEST_TIMEOUT_MS),

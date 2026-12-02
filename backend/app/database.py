@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import re
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -23,6 +25,31 @@ POOL_WAIT_SECONDS = 5.0
 PROBE_TIMEOUT_SECONDS = 2
 STATEMENT_TIMEOUT_MS = 30_000
 Connection = psycopg.Connection[dict[str, Any]]
+
+# psycopg's pool logs every failed connection attempt with the driver's message. For a malformed URL that
+# message quotes part of the URL, password included, so quoted values that look like connection-string
+# fragments (and any whole URL) are replaced before the record reaches a log handler.
+_URL = re.compile(r"postgres(?:ql)?://\S+")
+_QUOTED = re.compile(r'"([^"]*)"')
+_FRAGMENT = re.compile(r"[@:/?#%&=\s]")
+
+
+def redact_connection_details(text: str) -> str:
+    text = _URL.sub("<redacted-url>", text)
+    return _QUOTED.sub(
+        lambda match: '"<redacted>"' if _FRAGMENT.search(match.group(1)) or len(match.group(1)) > 64 else match.group(0),
+        text,
+    )
+
+
+class RedactConnectionDetails(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = redact_connection_details(record.getMessage())
+        record.args = None
+        return True
+
+
+logging.getLogger("psycopg.pool").addFilter(RedactConnectionDetails())
 
 _BUSY = (
     pg_errors.LockNotAvailable,

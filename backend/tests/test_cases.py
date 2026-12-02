@@ -480,3 +480,25 @@ def test_edit_context_and_api_units_are_derived_from_base(store, command, path, 
 def test_store_requires_canonical_owner_uuid(database_url, owner_id):
     with pytest.raises(ValueError):
         CaseStore(database_url, owner_id=owner_id)
+
+
+@pytest.mark.parametrize("message", [
+    # Shapes libpq produced on Render for malformed URLs (secret replaced by a synthetic one).
+    'missing key/value separator "=" in URI query parameter: "!s3cr3tPassw0rd@aws-1-us-west-2.pooler.supabase.com:5432/postgres"',
+    'unexpected spaces found in "postgres.ref:s3cr3tPassw0rd @aws-1-us-west-2.pooler.supabase.com:5432/postgres", use percent-encoded spaces (%20) instead',
+    'invalid connection option in postgresql://postgres.ref:s3cr3tPassw0rd@host:5432/postgres',
+])
+def test_pool_connection_errors_never_log_url_or_password_fragments(caplog, message):
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="psycopg.pool"):
+        logging.getLogger("psycopg.pool").warning("error connecting in %r: %s", "spreadline", message)
+    assert "error connecting in 'spreadline'" in caplog.text
+    assert "s3cr3tPassw0rd" not in caplog.text and "pooler.supabase.com" not in caplog.text
+
+
+def test_redaction_keeps_plain_names_and_addresses():
+    from app.database import redact_connection_details
+
+    kept = 'password authentication failed for user "spreadline_app" at "10.0.0.1"'
+    assert redact_connection_details(kept) == kept

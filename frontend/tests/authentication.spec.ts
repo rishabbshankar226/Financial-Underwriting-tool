@@ -345,3 +345,29 @@ test("an expired or reused email link explains what to do", async ({ page }) => 
   await expect(page.getByRole("alert")).toContainText("expired or was already used");
   expect(page.url()).not.toContain("error");
 });
+
+test("signing in or out in one tab never changes another tab", async ({ context }) => {
+  const first = await context.newPage();
+  await first.goto("/");
+  await expect(first.getByLabel("Email", { exact: true })).toBeVisible();
+  const second = await context.newPage();
+  await second.goto("/");
+  await connectWorkspace(second, { example: false });
+  await expect(second.locator(".startScreen")).toBeVisible();
+  // Another tab's sign-in must not open this tab's workspace (it would hold no stored session).
+  await first.waitForTimeout(1500);
+  await expect(first.getByLabel("Email", { exact: true })).toBeVisible();
+  await expect(first.locator(".startScreen")).toHaveCount(0);
+
+  await connectWorkspace(first, { example: false });
+  await disconnect(second);
+  await expect(second.getByLabel("Email", { exact: true })).toBeVisible();
+  // Signing out in the other tab leaves this tab signed in and able to use its own session.
+  await first.waitForTimeout(1500);
+  await expect(first.locator(".startScreen")).toBeVisible();
+  await first.getByRole("button", { name: "Try the example case", exact: true }).click();
+  await expect(first.locator(".decision strong")).toHaveText("APPROVE");
+  await first.reload();
+  await enterWorkspace(first, { example: false });
+  await expect(first.locator(".sessionStatus")).toContainText(TEST_ACCOUNT.email);
+});

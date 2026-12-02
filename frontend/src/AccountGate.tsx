@@ -77,10 +77,23 @@ function authMessage(error: AuthError): string {
   }
 }
 
-const tokenSource = async (): Promise<string | null> =>
-  (await supabase().auth.getSession()).data.session?.access_token ?? null;
-const renewSession = async (): Promise<boolean> =>
-  !(await supabase().auth.refreshSession()).error;
+function adopt(session: Session): void {
+  setAccountSession(
+    { userId: session.user.id, email: session.user.email ?? null },
+    apiBase,
+    session.access_token,
+    renewSession,
+  );
+}
+
+/** After the API rejected the session: refresh once; the new access token replaces the old one. */
+async function renewSession(): Promise<boolean> {
+  const { data, error } = await supabase().auth.refreshSession();
+  if (error || !data.session) return false;
+  if (authenticationState().userId !== data.session.user.id) return false;
+  adopt(data.session);
+  return true;
+}
 
 export function signOut(): void {
   clearAccountSession();
@@ -105,6 +118,18 @@ export default function AccountGate() {
   const opening = useRef<AbortController | null>(null);
   // A reset link signs the person in, but the workspace stays closed until the new password is saved.
   const recovering = useRef(arrivalLink().recovery);
+  const wasConnected = useRef(false);
+
+  // Whenever the workspace closes (sign-out, an ended session), show the sign-in form, not a stale step.
+  useEffect(() => {
+    if (wasConnected.current && !access.connected) {
+      setMode("signIn");
+      setPassword("");
+      setConfirmation("");
+      setNotice("");
+    }
+    wasConnected.current = access.connected;
+  }, [access.connected]);
 
   async function openWorkspace(session: Session): Promise<void> {
     if (recovering.current) return;
@@ -121,12 +146,7 @@ export default function AccountGate() {
       );
       if (userId !== session.user.id)
         throw new Error("The workspace server confirmed a different account. Sign in again.");
-      setAccountSession(
-        { userId, email: session.user.email ?? null },
-        apiBase,
-        tokenSource,
-        renewSession,
-      );
+      adopt(session);
       setError("");
     } catch (reason) {
       if (!controller.signal.aborted)
@@ -166,13 +186,7 @@ export default function AccountGate() {
       }
       const current = authenticationState();
       if (current.connected && current.userId === session.user.id) {
-        if (event === "TOKEN_REFRESHED" || event === "USER_UPDATED")
-          setAccountSession(
-            { userId: session.user.id, email: session.user.email ?? null },
-            apiBase,
-            tokenSource,
-            renewSession,
-          );
+        if (event === "TOKEN_REFRESHED" || event === "USER_UPDATED") adopt(session);
         return;
       }
       setTimeout(() => void openWorkspace(session), 0);

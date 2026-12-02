@@ -39,7 +39,7 @@ export const test = originalTest.extend<{ nodeCredential: void }>({
   },
   nodeCredential: [async ({}, use) => {
     const { userId, email, accessToken } = account();
-    setAccountSession({ userId, email }, apiBase, async () => accessToken);
+    setAccountSession({ userId, email }, apiBase, accessToken);
     try {
       await use();
     } finally {

@@ -72,14 +72,19 @@ original recorded actor and exact bytes; the import assigns them an owner.
 
 ## Browser session and data handling
 
-supabase-js keeps the session in `sessionStorage`: a reload keeps you signed in
-and closing the tab signs you out. Tokens are therefore readable by any script
+supabase-js keeps the session in `sessionStorage` under a per-tab key
+(`sb-spreadline-<random tab id>-auth-token`, with the id in `spreadline.tab.v1`):
+a reload keeps you signed in, closing the tab signs you out, and signing in or out
+in one tab never changes another (supabase-js's cross-tab channel is named after
+the key, so each tab has its own). If the browser refuses storage, the session
+lives in page memory and a reload signs out. Tokens are therefore readable by any script
 running on the page origin, like any browser-held session; the page loads no
 third-party scripts. Email links return the session in the URL fragment, which
 is never sent to a server, and supabase-js removes it from the address bar.
 
-Requests attach the current access token, read per request so a background
-refresh never interrupts work, only to the configured API origin. They refuse
+Requests attach the current access token, kept in memory and replaced in place
+when supabase-js refreshes it (so a refresh never interrupts work), only to the
+configured API origin. They refuse
 caller authorization overrides and redirects, omit cookies and referrers,
 disable response caching and have a 30-second deadline. Remote origins require
 HTTPS; loopback HTTP is supported for local operation. A 401 triggers one
@@ -120,7 +125,8 @@ secret store; never commit them. Use Supabase's session pooler over TLS. Rotate
 the database password and JWT signing keys through Supabase. Configure custom
 SMTP before inviting other people, keep the Site URL and redirect allowlist to
 the deployed origin, and review Supabase Auth rate limits. Protect logs from
-header/body capture. Back up with Supabase's backups or `pg_dump` and restrict
+header/body capture. The API redacts connection-string fragments from the
+database driver's connection errors before they are logged. Back up with Supabase's backups or `pg_dump` and restrict
 who holds the database owner login.
 
 The application provides no MFA, shared team workspaces, external OCR service,
